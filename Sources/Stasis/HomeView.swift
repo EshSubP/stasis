@@ -61,6 +61,11 @@ private struct Place: Identifiable {
         return project.processes.flatMap(find).sorted { $0.bytes > $1.bytes }
     }
 
+    /// The process tree rooted at this process, as the project lists it.
+    func node(_ id: ProcessID) -> ProcessNode? {
+        project.processes.lazy.flatMap(\.flattened).first { $0.id == id }
+    }
+
     var summary: String {
         var parts = [String]()
         if !sessions.isEmpty { parts.append(sessions.count == 1 ? "1 agent session" : "\(sessions.count) agent sessions") }
@@ -83,6 +88,7 @@ struct HomeView: View {
     let openProject: (ProcessKit.Group) -> Void
 
     @Environment(Freezer.self) private var freezer
+    @Environment(Reclaimer.self) private var reclaimer
     @AppStorage("homeQuietMinutes") private var quietMinutes = 60
     @AppStorage("freezerTerminal") private var terminal = TerminalApp.installed[0]
     @Binding var expanded: Set<ProcessKit.Group>
@@ -271,7 +277,7 @@ struct HomeView: View {
             ForEach(sessions.prefix(8)) { session in
                 Divider().padding(.leading, 36)
                 item(icon: "bubble.left.and.text.bubble.right", name: session.title,
-                     note: sessionNote(session), bytes: session.bytes) {
+                     note: sessionNote(session), bytes: session.bytes, node: place.node(session.id.process)) {
                     if session.freezeBlock == nil {
                         Button("Rest") { asking = Ask(name: session.title, sessions: [session]) }
                             .controlSize(.small).disabled(freezer.unreadable)
@@ -281,7 +287,7 @@ struct HomeView: View {
             ForEach(commands.prefix(6)) { node in
                 Divider().padding(.leading, 36)
                 item(icon: node.ports.isEmpty ? "terminal" : "server.rack", name: node.name,
-                     note: node.ports.first.map { "Port \($0)" } ?? node.activity, bytes: node.bytes) {
+                     note: node.ports.first.map { "Port \($0)" } ?? node.activity, bytes: node.bytes, node: node) {
                     Button("Put Aside…") { freezer.prepare(node) }.controlSize(.small).disabled(freezer.unreadable)
                 }
             }
@@ -302,16 +308,38 @@ struct HomeView: View {
         return "\(session.agent) · idle \(span(age))"
     }
 
-    private func item(icon: String, name: String, note: String, bytes: UInt64,
+    /// `node` is what End would stop. Stasis and what launched it get no End.
+    private func item(icon: String, name: String, note: String, bytes: UInt64, node: ProcessNode?,
                       @ViewBuilder action: () -> some View) -> some View {
-        HStack(spacing: 10) {
+        let endable = node.map { node in !Reclaim.own.contains(where: node.contains(pid:)) } ?? false
+        let ending = node.map { reclaimer.ending[$0.id] != nil } ?? false
+        return HStack(spacing: 10) {
             Image(systemName: icon).foregroundStyle(.secondary).frame(width: 22)
             Text(name).fontWeight(.medium).lineLimit(1)
             Text(note).font(.callout).foregroundStyle(.secondary).lineLimit(1)
             Spacer(minLength: 8)
             Text(memoryLabel(bytes)).foregroundStyle(.secondary).monospacedDigit()
-            action().frame(width: 96, alignment: .trailing)
-        }.padding(.leading, 36).padding(.trailing, 12).frame(minHeight: 40)
+            HStack(spacing: 8) {
+                if ending {
+                    Text("Ending…").font(.callout).foregroundStyle(.secondary)
+                } else {
+                    if let node, endable {
+                        Button("End…") { reclaimer.request = .end(node, force: false) }
+                            .controlSize(.small)
+                            .help(node.children.isEmpty ? "Ends this process. Nothing is saved for later."
+                                  : "Ends this process and its children. Nothing is saved for later.")
+                    }
+                    action()
+                }
+            }.frame(width: 156, alignment: .trailing)
+        }
+        .padding(.leading, 36).padding(.trailing, 12).frame(minHeight: 40)
+        .contextMenu {
+            if let node, endable {
+                Button(node.children.isEmpty ? "End Process…" : "End Process Tree…") { reclaimer.request = .end(node, force: false) }
+                Button(node.children.isEmpty ? "Force End…" : "Force End Tree…") { reclaimer.request = .end(node, force: true) }
+            }
+        }
     }
 
     private func looseRow(_ project: Project) -> some View {

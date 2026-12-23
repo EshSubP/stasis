@@ -68,7 +68,7 @@ Review suggestions, choose Add to note, edit and save. Saved notes appear beside
 
 The landing screen lists every detected project and what could rest in it. A project is Quiet when it has agent sessions and all of them have been idle longer than the time picked under Quiet after. Everything else with a folder is In use, and the remaining groups sit under Not in a project.
 
-Rest on a project ends its Claude Code sessions that are idle past that time and can be resumed. The button shows their combined footprint, which is less than the project's total because dev servers and other processes keep running. Open a row to rest one session, or to put a single command aside through the Freezer sheet. Make Room rests every such session at once. Each of these asks first.
+Rest on a project ends its Claude Code sessions that are idle past that time and can be resumed. The button shows their combined footprint, which is less than the project's total because dev servers and other processes keep running. Open a row to rest one session, or to put a single command aside through the Freezer sheet. End stops a session or command without saving anything for later, after the same confirmation the process table uses. Right-click a line for Force End. Make Room rests every such session at once. Each of these asks first.
 
 Rested sessions appear under Shadows, and Wake resumes one in a terminal tab. These are the same records the Freezer shows. Footprints can include compressed or swapped memory, so the headline is an upper estimate of what comes back.
 
