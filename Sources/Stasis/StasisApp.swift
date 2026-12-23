@@ -8,6 +8,7 @@ import ScoutTerminal
 @main
 struct StasisApp: App {
     @NSApplicationDelegateAdaptor(CompanionController.self) private var companion
+    @AppStorage("appearance") private var appearance = Appearance.system
     var body: some Scene {
         Window("Stasis", id: "monitor") {
             MonitorWindow(controller: companion, model: companion.model)
@@ -19,6 +20,12 @@ struct StasisApp: App {
             CommandGroup(after: .windowArrangement) {
                 Button("Show Menu Bar Companion") { companion.toggle() }
                     .keyboardShortcut("i", modifiers: [.command, .option])
+            }
+            CommandGroup(before: .sidebar) {
+                Picker("Appearance", selection: Binding(get: { appearance }, set: { appearance = $0; $0.apply() })) {
+                    ForEach(Appearance.allCases) { Text($0.rawValue).tag($0) }
+                }
+                Divider()
             }
         }
     }
@@ -53,6 +60,7 @@ private struct MonitorWindow: View {
                     resourceIcon("Stasis", size: 40)
                     Text("Stasis").font(.title2.bold())
                 }.padding()
+                panelButton(.home, "Home", "house")
                 panelButton(.overview, "System Overview", "chart.bar.xaxis")
                 panelButton(.timeline, "Resource History", "clock.arrow.circlepath")
                 panelButton(.scout, "Scout", "book.closed")
@@ -93,7 +101,17 @@ private struct MonitorWindow: View {
                 Button("OK") {}
             } message: { Text(freezer.problem ?? "") }
         } detail: {
-            if panel == .overview {
+            SwiftUI.Group {
+            if panel == .home {
+                if let snapshot {
+                    HomeView(snapshot: snapshot, updated: updated, open: { panel = $0 }, openProject: { project in
+                        selection = project
+                        panel = .processes
+                    }, expanded: $model.homeExpanded)
+                } else {
+                    ProgressView("Reading system usage…")
+                }
+            } else if panel == .overview {
                 if let snapshot {
                     OverviewView(snapshot: snapshot, updated: updated) { project in
                         selection = project
@@ -134,6 +152,9 @@ private struct MonitorWindow: View {
             } else {
                 processDetail
             }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(Glass().ignoresSafeArea())
         }
         .sheet(item: $library.editor) { ScoutEditor(item: $0, model: model) }
         .sheet(item: $freezer.draft) { FreezeSheet(draft: $0, freezer: freezer) }
@@ -151,6 +172,7 @@ private struct MonitorWindow: View {
         .onAppear {
             let action = openWindow
             controller.showMonitor = { action(id: "monitor") }
+            Appearance(rawValue: UserDefaults.standard.string(forKey: "appearance") ?? "")?.apply()
             model.setMainVisible(true)
         }
         .onDisappear {

@@ -5,7 +5,10 @@ import ChromeKit
 import ScoutTerminal
 #endif
 
-enum Panel { case overview, timeline, processes, chrome, agents, scout, freezer }
+enum Panel { case home, overview, timeline, processes, chrome, agents, scout, freezer }
+
+/// The panels that list agent sessions, which cost more to read.
+private let sessionPanels: [Panel] = [.home, .agents, .freezer]
 
 /// One owner for live sampling and history, independent of either window.
 @MainActor @Observable
@@ -24,15 +27,17 @@ final class MonitorModel {
     private(set) var history = [Double]()
     var query = ""
     var expanded = Set<ProcessID>()
+    /// Projects opened on the home screen. Kept while other panels are shown.
+    var homeExpanded = Set<ProcessKit.Group>()
     var selection: ProcessKit.Group? {
         didSet {
             query = ""
             expanded.removeAll()
         }
     }
-    var panel = Panel.overview {
+    var panel = Panel.home {
         didSet {
-            if [.agents, .freezer].contains(panel) && oldValue != panel { refresh() }
+            if sessionPanels.contains(panel) && oldValue != panel { refresh() }
         }
     }
 
@@ -73,7 +78,7 @@ final class MonitorModel {
             }
             guard let self, !Task.isCancelled else { return }
             sampling = true
-            let next = await monitor.sample(includeAgents: mainVisible && [.agents, .freezer].contains(panel), recordHistory: true)
+            let next = await monitor.sample(includeAgents: mainVisible && sessionPanels.contains(panel), recordHistory: true)
             sampling = false
             snapshot = next
             updated = .now

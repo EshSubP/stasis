@@ -64,9 +64,19 @@ Choose Note to write locally, or select Memory, CPU or Role and choose Preview q
 
 Review suggestions, choose Add to note, edit and save. Saved notes appear beside matching processes with a book icon. Find them under Saved even when the process exits. Forget removes an entry. Stasis stores notes in `~/Library/Application Support/Stasis/scout.json` as plain text with the executable name, a hash of its path, source and date. No automatic agent calls or background indexing run. Moving an executable changes its lookup key.
 
+## Home
+
+The landing screen lists every detected project and what could rest in it. A project is Quiet when it has agent sessions and all of them have been idle longer than the time picked under Quiet after. Everything else with a folder is In use, and the remaining groups sit under Not in a project.
+
+Rest on a project ends its Claude Code sessions that are idle past that time and can be resumed. The button shows their combined footprint, which is less than the project's total because dev servers and other processes keep running. Open a row to rest one session, or to put a single command aside through the Freezer sheet. Make Room rests every such session at once. Each of these asks first.
+
+Rested sessions appear under Shadows, and Wake resumes one in a terminal tab. These are the same records the Freezer shows. Footprints can include compressed or swapped memory, so the headline is an upper estimate of what comes back.
+
+The window draws on the blurred desktop and follows the system's light or dark setting. View > Appearance overrides it.
+
 ## System Overview
 
-The landing screen shows macOS memory pressure, estimated physical memory in use, system-wide CPU utilization across all cores, and swap space in use. CPU needs two samples. A dash indicates that a measurement is unavailable.
+The overview shows macOS memory pressure, estimated physical memory in use, system-wide CPU utilization across all cores, and swap space in use. CPU needs two samples. A dash indicates that a measurement is unavailable.
 
 Switch the resource breakdown between Memory and CPU. Each bar represents a share of the readable processes in your account. Stasis assigns each PID once, using its executable, tool type, project directory and parent chain. Categories are estimates. The AI agents category is based on executable identity and can differ from the process trees in Agent Sessions. The CPU breakdown uses one logical core as 100%. Process memory footprints can include compressed or shared resources and can exceed installed RAM.
 
