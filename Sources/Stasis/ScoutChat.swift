@@ -324,7 +324,7 @@ struct AskView: View {
             .overlay(RoundedRectangle(cornerRadius: 20).strokeBorder(Color.primary.opacity(0.1)))
             HStack(spacing: 4) {
                 Text(chat.brain.local ? "Answered on this Mac by \(chat.model). Nothing is sent anywhere."
-                     : "Goes to \(chat.brain.rawValue) with software names and readings. No paths or project names.")
+                     : "Goes to \(chat.brain.rawValue) with the names and readings shown under What Is Sent.")
                     .lineLimit(2)
                 Spacer(minLength: 4)
                 if chat.session?.command != nil, !chat.busy {

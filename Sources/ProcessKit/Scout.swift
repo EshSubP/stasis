@@ -155,6 +155,11 @@ enum ScoutText {
     static func clean(_ value: String) -> String {
         String(value.prefix(80).map { $0.isASCII && ($0.isLetter || $0.isNumber || " ._+-()".contains($0)) ? $0 : "_" })
     }
+    /// One line of readable text, for names the user chose to send as they are.
+    static func line(_ value: String) -> String {
+        String(value.unicodeScalars.map { CharacterSet.controlCharacters.contains($0) || CharacterSet.newlines.contains($0) ? " " : Character($0) }
+            .prefix(120))
+    }
     static func memory(_ n: UInt64) -> String { String(format: "%.1f MiB", Double(n) / 1048576) }
     static func percent(_ n: Double?) -> String { n.map { String(format: "%.1f%%", $0) } ?? "unavailable" }
 }
@@ -171,55 +176,63 @@ extension Pressure {
 }
 
 extension Snapshot {
-    /// What a question about the whole Mac travels with: system readings and the largest software by name.
+    /// What a question about the whole Mac travels with: system readings, the largest software and the projects by name.
     package var scoutFacts: [String] {
         let memory = ScoutText.memory
         let top = ScoutSubject.inventory(projects).prefix(8)
-            .map { "\(ScoutText.clean($0.title)) (\($0.count)) \(memory($0.bytes))" }
+            .map { "\(ScoutText.line($0.title)) (\($0.count)) \(memory($0.bytes))" }
+        let places = projects.prefix(10).map { "\(ScoutText.line($0.id.name)) \(memory($0.bytes))" }
         return [
             "Mac: \(memory(total)) physical RAM, \(used.map(memory) ?? "unknown") in use, pressure \(pressure.word), swap used \(swapUsed.map(memory) ?? "unknown"), system CPU \(ScoutText.percent(systemCPU)) across all cores",
-            "Largest software by combined footprint, with instance counts: " + (top.isEmpty ? "none readable" : top.joined(separator: ", "))
+            "Largest software by combined footprint, with instance counts: " + (top.isEmpty ? "none readable" : top.joined(separator: ", ")),
+            "Projects and groups by combined footprint: " + (places.isEmpty ? "none readable" : places.joined(separator: ", "))
         ]
     }
 }
 
 extension Project {
-    /// What a question about this project or group travels with: its software by name, ports and how its
-    /// agent sessions are doing. The folder name, paths, command lines and conversation titles stay out.
+    /// What a question about this project or group travels with: its name and folder, its software and
+    /// largest processes with PIDs, its ports, and each agent session by title. Command lines stay out.
     package func scoutFacts(sessions: [AgentSession], snapshot: Snapshot, now: Date = .now) -> [String] {
-        let memory = ScoutText.memory
+        let memory = ScoutText.memory, line = ScoutText.line
         func span(_ seconds: TimeInterval) -> String {
             seconds >= 86400 ? "\(Int(seconds / 86400))d" : seconds >= 3600 ? "\(Int(seconds / 3600))h" : "\(Int(seconds / 60))m"
         }
-        let count = processes.reduce(0) { $0 + $1.size }
-        let scope = id.path == nil ? "the \(id.name) group (\(id.subtitle.lowercased()))" : "one project folder (name withheld)"
-        var lines = ["Scope: \(scope), \(count) processes, combined footprint \(memory(bytes))"]
+        let all = processes.flatMap(\.flattened)
+        let scope = id.path == nil ? "the \(id.name) group (\(id.subtitle.lowercased()))" : "project \(line(id.name)) at \(line(id.subtitle))"
+        var lines = ["Scope: \(scope), \(all.count) processes, combined footprint \(memory(bytes))"]
         let software = ScoutSubject.inventory([self])
-        let listed = software.prefix(12).map { "\(ScoutText.clean($0.title)) (\($0.count)) \(memory($0.bytes))" }
+        let listed = software.prefix(12).map { "\(line($0.title)) (\($0.count)) \(memory($0.bytes))" }
         lines.append("Software by combined footprint, with process counts"
                      + (software.count > 12 ? ", largest 12 of \(software.count): " : ": ")
                      + (listed.isEmpty ? "none readable" : listed.joined(separator: ", ")))
-        let ports = Set(processes.flatMap(\.ports)).sorted()
+        // A row's footprint includes its children. Take them off to rank single processes.
+        let single = all.map { node in (node, node.children.reduce(node.bytes) { $0 - min($0, $1.bytes) }) }
+            .sorted { $0.1 > $1.1 }.prefix(8)
+        lines.append("Largest single processes: " + single.map { node, own in
+            "\(line(node.name)) pid \(node.id.pid) \(memory(own))"
+        }.joined(separator: ", "))
+        let ports = Set(all.flatMap(\.ports)).sorted()
         if !ports.isEmpty {
             lines.append("Listening ports: " + ports.prefix(12).map(String.init).joined(separator: ", ")
                          + (ports.count > 12 ? " and \(ports.count - 12) more" : ""))
         }
         let mine = id.path == nil ? [] : sessions.filter { !$0.shared && !$0.workerOnly && $0.project == id.path }
         if !mine.isEmpty {
-            let kinds = Dictionary(grouping: mine, by: \.agent).map { "\($0.value.count) \($0.key)" }.sorted()
-            let working = mine.filter { $0.claude?.idle == false }.count
-            let idle = mine.compactMap { session -> TimeInterval? in
+            func age(_ session: AgentSession) -> TimeInterval? {
                 guard let claude = session.claude, claude.idle, let since = claude.since else { return nil }
                 return max(0, now.timeIntervalSince(since))
-            }.sorted()
-            var line = "Agent sessions: " + kinds.joined(separator: ", ")
-                + ", combined \(memory(mine.reduce(0) { $0 + $1.bytes })). Working now: \(working). Idle: \(idle.count)"
-            if let least = idle.first, let most = idle.last {
-                line += least == most ? ", for \(span(most))" : ", for between \(span(least)) and \(span(most))"
             }
             let restable = mine.filter { $0.freezeBlock == nil }
-            line += ". Stasis can rest \(restable.count) of them, worth \(memory(restable.reduce(0) { $0 + $1.bytes })), and wake them later with their conversation."
-            lines.append(line)
+            lines.append("Agent sessions: \(mine.count), combined \(memory(mine.reduce(0) { $0 + $1.bytes })). "
+                         + "Working now: \(mine.filter { $0.claude?.idle == false }.count). Idle: \(mine.compactMap(age).count). "
+                         + "Stasis can rest \(restable.count) of them, worth \(memory(restable.reduce(0) { $0 + $1.bytes })), and wake them later with their conversation.")
+            for session in mine.sorted(by: { $0.bytes > $1.bytes }).prefix(15) {
+                let state = session.claude?.idle == false ? "working" : age(session).map { "idle \(span($0))" } ?? "state unknown"
+                lines.append("Session: \(session.agent) \"\(line(session.title))\", \(state), \(memory(session.bytes)), pid \(session.id.process.pid), "
+                             + (session.freezeBlock.map { "cannot be rested (\($0.lowercased()))" } ?? "can be rested"))
+            }
+            if mine.count > 15 { lines.append("\(mine.count - 15) smaller sessions are not listed.") }
         } else if id.path != nil {
             lines.append("Agent sessions: none seen.")
         }

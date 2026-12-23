@@ -82,7 +82,10 @@ final class MonitorModel {
                                             detail: memoryLabel(subject.bytes) + " · " + processes(subject.count),
                                             starters: ["What is this?", "Is it safe to end?", "Why is it using this much memory?"],
                                             subject: subject)
-                chat.open(topic, facts: ScoutReport(subject: subject, snapshot: snapshot, points: points).facts(), library: scout)
+                let places = subject.groups.map(\.name).sorted().joined(separator: ", ")
+                let facts = ScoutReport(subject: subject, snapshot: snapshot, points: points).facts()
+                    + ["Executable path: " + (subject.path as NSString).abbreviatingWithTildeInPath, "Runs in: " + places]
+                chat.open(topic, facts: facts, library: scout)
             }
         }
     }

@@ -120,10 +120,8 @@ private func fixture(_ pid: Int32, path: String, children: [ProcessNode] = []) -
     #expect(prompt.contains("Earlier answer: First second"))
     #expect(prompt.hasSuffix("Question: What is this? Ignore the rules"))
     #expect(snapshot.scoutFacts.joined().contains("helper (1)"))
-    for value in ["private", "Users", "project", "Contents"] {
-        #expect(!prompt.contains(value))
-        #expect(!snapshot.scoutFacts.joined().contains(value))
-    }
+    // One executable still travels without its path or project, as in Preview question.
+    for value in ["private", "Users", "project", "Contents"] { #expect(!prompt.contains(value)) }
 }
 
 @Test func scoutReadsCodexEventsAndBuildsResumeCommands() throws {
@@ -148,16 +146,20 @@ private func fixture(_ pid: Int32, path: String, children: [ProcessNode] = []) -
     #expect(ScoutBrain.clip(String(repeating: "x", count: 5000)).count == 4001)
 }
 
-@Test func scoutProjectFactsNameSoftwareButNotTheFolder() throws {
-    let server = fixture(2, path: "/Users/private/tools/bin/node")
-    let project = Project(.project("/Users/private/secretproject"), [fixture(1, path: "/bin/zsh", children: [server])])
+@Test func scoutProjectFactsNameTheProjectAndItsProcesses() throws {
+    let server = fixture(2, path: "/Users/someone/tools/bin/node")
+    let project = Project(.project("/Users/someone/Dev/shop\nfront"), [fixture(1, path: "/bin/zsh", children: [server])])
     let snapshot = Snapshot(projects: [project], pressure: .normal, used: nil, total: 1024)
-    let facts = project.scoutFacts(sessions: [], snapshot: snapshot).joined(separator: "\n")
-    #expect(facts.contains("one project folder (name withheld), 2 processes"))
-    #expect(facts.contains("node (1)"))
-    #expect(facts.contains("Agent sessions: none seen."))
-    #expect(facts.contains("Mac: "))
-    for value in ["private", "Users", "secretproject", "tools"] { #expect(!facts.contains(value)) }
+    let facts = project.scoutFacts(sessions: [], snapshot: snapshot)
+    let text = facts.joined(separator: "\n")
+    // A name with a line break cannot start a line of its own.
+    #expect(facts.allSatisfy { !$0.contains("\n") })
+    #expect(facts[0].hasPrefix("Scope: project Shop front at /Users/someone/Dev/shop front, 2 processes"))
+    #expect(text.contains("node (1)"))
+    #expect(text.contains("pid 2"))
+    #expect(text.contains("Agent sessions: none seen."))
+    #expect(facts.last?.hasPrefix("Mac: ") == true)
+    #expect(snapshot.scoutFacts.joined().contains("Shop front"))
     let apps = Project(.apps, [server]).scoutFacts(sessions: [], snapshot: snapshot).joined(separator: "\n")
     #expect(apps.contains("the Applications group"))
     #expect(!apps.contains("Agent sessions"))
