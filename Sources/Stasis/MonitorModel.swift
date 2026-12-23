@@ -7,6 +7,11 @@ import ScoutTerminal
 
 enum Panel { case home, overview, timeline, processes, chrome, agents, scout, freezer }
 
+/// What Ask Scout can be opened about.
+enum ScoutTarget {
+    case mac, project(Project), process(ProcessNode)
+}
+
 /// The panels that list agent sessions, which cost more to read.
 private let sessionPanels: [Panel] = [.home, .agents, .freezer]
 
@@ -48,20 +53,37 @@ final class MonitorModel {
     @ObservationIgnored private var sampling = false
     @ObservationIgnored var onSample: ((Snapshot) -> Void)?
 
-    /// Opens the Ask Scout window about one process, or about the whole Mac.
-    func ask(about node: ProcessNode? = nil) {
+    /// Opens the Ask Scout window about the Mac, a project and everything in it, or one process.
+    func ask(_ target: ScoutTarget = .mac) {
         guard let snapshot else { return }
+        func processes(_ count: Int) -> String { count == 1 ? "1 process" : "\(count) processes" }
         // Claude Code is asked through the login most of the running sessions use.
         let folders = snapshot.sessions.compactMap(\.claude).map { $0.folder ?? "" }
         if let common = Dictionary(grouping: folders, by: { $0 }).max(by: { $0.value.count < $1.value.count })?.key {
             chat.claudeFolder = common.isEmpty ? nil : common
         }
-        guard let node, let subject = ScoutSubject.inventory(snapshot.projects).first(where: { $0.path == node.path }) else {
-            return chat.open(nil, facts: snapshot.scoutFacts, library: scout)
-        }
-        Task {
-            let points = await monitor.scoutHistory(for: subject.largest.id)
-            chat.open(subject, facts: ScoutReport(subject: subject, snapshot: snapshot, points: points).facts(), library: scout)
+        let mac = ScoutChat.Topic(id: "mac", title: "This Mac", detail: "Memory and the largest software",
+                                  starters: ["What is using the most memory?", "Why is memory tight?"])
+        switch target {
+        case .mac:
+            chat.open(mac, facts: snapshot.scoutFacts, library: scout)
+        case .project(let project):
+            let detail = memoryLabel(project.bytes) + " · " + processes(project.processes.reduce(0) { $0 + $1.size })
+            let topic = ScoutChat.Topic(id: "project " + (project.id.path ?? project.id.name), title: project.id.name, detail: detail,
+                                        starters: ["What is running here?", "What can I rest or end?", "Why is this using so much memory?"])
+            chat.open(topic, facts: project.scoutFacts(sessions: snapshot.sessions, snapshot: snapshot, now: updated), library: scout)
+        case .process(let node):
+            guard let subject = ScoutSubject.inventory(snapshot.projects).first(where: { $0.path == node.path }) else {
+                return chat.open(mac, facts: snapshot.scoutFacts, library: scout)
+            }
+            Task {
+                let points = await monitor.scoutHistory(for: subject.largest.id)
+                let topic = ScoutChat.Topic(id: subject.id, title: subject.title,
+                                            detail: memoryLabel(subject.bytes) + " · " + processes(subject.count),
+                                            starters: ["What is this?", "Is it safe to end?", "Why is it using this much memory?"],
+                                            subject: subject)
+                chat.open(topic, facts: ScoutReport(subject: subject, snapshot: snapshot, points: points).facts(), library: scout)
+            }
         }
     }
 

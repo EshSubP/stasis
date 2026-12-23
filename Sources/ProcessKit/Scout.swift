@@ -183,6 +183,50 @@ extension Snapshot {
     }
 }
 
+extension Project {
+    /// What a question about this project or group travels with: its software by name, ports and how its
+    /// agent sessions are doing. The folder name, paths, command lines and conversation titles stay out.
+    package func scoutFacts(sessions: [AgentSession], snapshot: Snapshot, now: Date = .now) -> [String] {
+        let memory = ScoutText.memory
+        func span(_ seconds: TimeInterval) -> String {
+            seconds >= 86400 ? "\(Int(seconds / 86400))d" : seconds >= 3600 ? "\(Int(seconds / 3600))h" : "\(Int(seconds / 60))m"
+        }
+        let count = processes.reduce(0) { $0 + $1.size }
+        let scope = id.path == nil ? "the \(id.name) group (\(id.subtitle.lowercased()))" : "one project folder (name withheld)"
+        var lines = ["Scope: \(scope), \(count) processes, combined footprint \(memory(bytes))"]
+        let software = ScoutSubject.inventory([self])
+        let listed = software.prefix(12).map { "\(ScoutText.clean($0.title)) (\($0.count)) \(memory($0.bytes))" }
+        lines.append("Software by combined footprint, with process counts"
+                     + (software.count > 12 ? ", largest 12 of \(software.count): " : ": ")
+                     + (listed.isEmpty ? "none readable" : listed.joined(separator: ", ")))
+        let ports = Set(processes.flatMap(\.ports)).sorted()
+        if !ports.isEmpty {
+            lines.append("Listening ports: " + ports.prefix(12).map(String.init).joined(separator: ", ")
+                         + (ports.count > 12 ? " and \(ports.count - 12) more" : ""))
+        }
+        let mine = id.path == nil ? [] : sessions.filter { !$0.shared && !$0.workerOnly && $0.project == id.path }
+        if !mine.isEmpty {
+            let kinds = Dictionary(grouping: mine, by: \.agent).map { "\($0.value.count) \($0.key)" }.sorted()
+            let working = mine.filter { $0.claude?.idle == false }.count
+            let idle = mine.compactMap { session -> TimeInterval? in
+                guard let claude = session.claude, claude.idle, let since = claude.since else { return nil }
+                return max(0, now.timeIntervalSince(since))
+            }.sorted()
+            var line = "Agent sessions: " + kinds.joined(separator: ", ")
+                + ", combined \(memory(mine.reduce(0) { $0 + $1.bytes })). Working now: \(working). Idle: \(idle.count)"
+            if let least = idle.first, let most = idle.last {
+                line += least == most ? ", for \(span(most))" : ", for between \(span(least)) and \(span(most))"
+            }
+            let restable = mine.filter { $0.freezeBlock == nil }
+            line += ". Stasis can rest \(restable.count) of them, worth \(memory(restable.reduce(0) { $0 + $1.bytes })), and wake them later with their conversation."
+            lines.append(line)
+        } else if id.path != nil {
+            lines.append("Agent sessions: none seen.")
+        }
+        return lines + snapshot.scoutFacts.prefix(1)
+    }
+}
+
 /// A free-form question to Scout, with what was asked before.
 package enum ScoutQuestion {
     /// Without `rules`, only the question goes: a continued session already holds the rules and readings.

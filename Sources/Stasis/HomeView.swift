@@ -86,8 +86,8 @@ struct HomeView: View {
     let updated: Date
     let open: (Panel) -> Void
     let openProject: (ProcessKit.Group) -> Void
-    /// Opens Ask Scout about a process, or about the whole Mac when there is none.
-    let ask: (ProcessNode?) -> Void
+    /// Opens Ask Scout about the Mac, a project or one process.
+    let ask: (ScoutTarget) -> Void
 
     @Environment(Freezer.self) private var freezer
     @Environment(Reclaimer.self) private var reclaimer
@@ -165,7 +165,7 @@ struct HomeView: View {
     private func header(_ ready: [AgentSession]) -> some View {
         let bytes = ready.reduce(UInt64(0)) { $0 + $1.bytes }
         return HStack(alignment: .center, spacing: 16) {
-            Button { ask(nil) } label: { resourceIcon("Scout", size: 58) }
+            Button { ask(.mac) } label: { resourceIcon("Scout", size: 58) }
                 .buttonStyle(.plain).accessibilityLabel("Ask Scout").help("Ask Scout about this Mac")
             VStack(alignment: .leading, spacing: 4) {
                 Text(ready.isEmpty ? "Nothing quiet to rest" : "About \(memoryLabel(bytes)) can rest")
@@ -238,6 +238,7 @@ struct HomeView: View {
                 .buttonStyle(.plain)
                 .accessibilityLabel("\(place.id.name), \(stateLabel(place)), \(memoryLabel(place.project.bytes))")
                 .accessibilityHint(isOpen ? "Hides what is inside" : "Shows what is inside")
+                scoutButton(place.project)
                 restButton(place.due, name: place.id.name, prominent: quiet).frame(width: 112, alignment: .trailing)
             }.padding(.horizontal, 12).frame(minHeight: 60)
             if isOpen { inside(place) }
@@ -321,10 +322,6 @@ struct HomeView: View {
             Text(name).fontWeight(.medium).lineLimit(1)
             Text(note).font(.callout).foregroundStyle(.secondary).lineLimit(1)
             Spacer(minLength: 8)
-            if let node {
-                Button { ask(node) } label: { Image(systemName: "questionmark.bubble") }
-                    .buttonStyle(.borderless).accessibilityLabel("Ask Scout about \(name)").help("Ask Scout about \(name)")
-            }
             Text(memoryLabel(bytes)).foregroundStyle(.secondary).monospacedDigit().frame(width: 70, alignment: .trailing)
             HStack(spacing: 8) {
                 if ending {
@@ -342,7 +339,7 @@ struct HomeView: View {
         }
         .padding(.leading, 36).padding(.trailing, 12).frame(minHeight: 40)
         .contextMenu {
-            if let node { Button("Ask Scout…") { ask(node) } }
+            if let node { Button("Ask Scout About \(name)…") { ask(.process(node)) } }
             if let node, endable {
                 Divider()
                 Button(node.children.isEmpty ? "End Process…" : "End Process Tree…") { reclaimer.request = .end(node, force: false) }
@@ -351,23 +348,39 @@ struct HomeView: View {
         }
     }
 
-    private func looseRow(_ project: Project) -> some View {
-        Button { openProject(project.id) } label: {
-            HStack(spacing: 12) {
-                Color.clear.frame(width: 12)
-                tile(project.id.name, .gray)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(project.id.name).font(.system(size: 15, weight: .semibold))
-                    Text(project.id.subtitle).font(.callout).foregroundStyle(.secondary)
-                }.lineLimit(1)
-                Spacer(minLength: 8)
-                Text(memoryLabel(project.bytes)).fontWeight(.semibold).monospacedDigit()
-                Image(systemName: "chevron.right").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
-                    .frame(width: 112, alignment: .trailing)
-            }.padding(.horizontal, 12).frame(minHeight: 60).contentShape(Rectangle())
+    /// Scout sees everything in the project at once, so the question does not have to name a process.
+    private func scoutButton(_ project: Project) -> some View {
+        Button { ask(.project(project)) } label: {
+            Image(systemName: "questionmark.bubble").font(.system(size: 15)).foregroundStyle(.secondary)
+                .frame(width: 30, height: 30).contentShape(Rectangle())
         }
-        .buttonStyle(.plain).card()
-        .accessibilityHint("Opens its processes")
+        .buttonStyle(.plain).help("Ask Scout about \(project.id.name)")
+        .accessibilityLabel("Ask Scout about \(project.id.name)")
+    }
+
+    private func looseRow(_ project: Project) -> some View {
+        HStack(spacing: 12) {
+            Button { openProject(project.id) } label: {
+                HStack(spacing: 12) {
+                    Color.clear.frame(width: 12)
+                    tile(project.id.name, .gray)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(project.id.name).font(.system(size: 15, weight: .semibold))
+                        Text(project.id.subtitle).font(.callout).foregroundStyle(.secondary)
+                    }.lineLimit(1)
+                    Spacer(minLength: 8)
+                    Text(memoryLabel(project.bytes)).fontWeight(.semibold).monospacedDigit()
+                        .frame(width: 74, alignment: .trailing)
+                }.contentShape(Rectangle())
+            }
+            .buttonStyle(.plain).accessibilityHint("Opens its processes")
+            scoutButton(project)
+            Button { openProject(project.id) } label: {
+                Image(systemName: "chevron.right").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                    .frame(width: 112, height: 30, alignment: .trailing).contentShape(Rectangle())
+            }.buttonStyle(.plain).accessibilityHidden(true)
+        }
+        .padding(.horizontal, 12).frame(minHeight: 60).card()
     }
 
     private func shadowRow(_ item: Frozen) -> some View {

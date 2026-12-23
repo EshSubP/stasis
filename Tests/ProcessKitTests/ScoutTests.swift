@@ -147,3 +147,18 @@ private func fixture(_ pid: Int32, path: String, children: [ProcessNode] = []) -
     #expect(ScoutQuestion.prompt(facts: ["Executable: x"], question: "Why?", rules: false) == "Question: Why?")
     #expect(ScoutBrain.clip(String(repeating: "x", count: 5000)).count == 4001)
 }
+
+@Test func scoutProjectFactsNameSoftwareButNotTheFolder() throws {
+    let server = fixture(2, path: "/Users/private/tools/bin/node")
+    let project = Project(.project("/Users/private/secretproject"), [fixture(1, path: "/bin/zsh", children: [server])])
+    let snapshot = Snapshot(projects: [project], pressure: .normal, used: nil, total: 1024)
+    let facts = project.scoutFacts(sessions: [], snapshot: snapshot).joined(separator: "\n")
+    #expect(facts.contains("one project folder (name withheld), 2 processes"))
+    #expect(facts.contains("node (1)"))
+    #expect(facts.contains("Agent sessions: none seen."))
+    #expect(facts.contains("Mac: "))
+    for value in ["private", "Users", "secretproject", "tools"] { #expect(!facts.contains(value)) }
+    let apps = Project(.apps, [server]).scoutFacts(sessions: [], snapshot: snapshot).joined(separator: "\n")
+    #expect(apps.contains("the Applications group"))
+    #expect(!apps.contains("Agent sessions"))
+}

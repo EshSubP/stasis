@@ -16,7 +16,18 @@ final class ScoutChat {
         var seconds = 0
     }
 
-    private(set) var subject: ScoutSubject?
+    /// What a conversation is about: one executable, a project, or the whole Mac.
+    struct Topic {
+        let id: String
+        let title: String
+        let detail: String
+        let starters: [String]
+        /// The executable whose note Save to Note adds to. Nil for a project or the Mac.
+        var subject: ScoutSubject?
+    }
+
+    private(set) var topic: Topic?
+    var subject: ScoutSubject? { topic?.subject }
     /// The readings every question travels with.
     private(set) var facts = [String]()
     private(set) var turns = [Turn]()
@@ -33,7 +44,7 @@ final class ScoutChat {
         didSet { UserDefaults.standard.set(claudeFolder ?? "", forKey: "scoutClaudeFolder") }
     }
     var busy: Bool { work != nil }
-    var title: String { subject?.title ?? "This Mac" }
+    var title: String { topic?.title ?? "This Mac" }
     var model: String { models[brain] ?? "" }
     var source: String { model.isEmpty ? brain.rawValue : "\(brain.rawValue) · \(model)" }
     private var work: Task<Void, Never>?
@@ -54,15 +65,15 @@ final class ScoutChat {
         UserDefaults.standard.set(model, forKey: "scoutModel." + brain.rawValue)
     }
 
-    /// A different subject starts a new conversation. The same one keeps what was said, with fresh readings.
-    func open(_ subject: ScoutSubject?, facts: [String], library: ScoutLibrary) {
-        if subject?.id != self.subject?.id {
+    /// A different topic starts a new conversation. The same one keeps what was said, with fresh readings.
+    func open(_ topic: Topic, facts: [String], library: ScoutLibrary) {
+        if topic.id != self.topic?.id {
             cancel()
             turns = []
             draft = ""
             session = nil
         }
-        self.subject = subject
+        self.topic = topic
         self.facts = facts
         show(library)
         Task {
@@ -153,11 +164,6 @@ struct AskView: View {
     @State private var naming: ScoutBrain?
     @State private var typed = ""
 
-    private var starters: [String] {
-        chat.subject == nil ? ["What is using the most memory?", "Why is memory tight?"]
-            : ["What is this?", "Is it safe to end?", "Why is it using this much memory?"]
-    }
-
     var body: some View {
         VStack(spacing: 0) {
             header
@@ -236,15 +242,12 @@ struct AskView: View {
         }.padding(.horizontal, 16).padding(.bottom, 12)
     }
 
-    private var subtitle: String {
-        guard let subject = chat.subject else { return "Memory and the largest software" }
-        return memoryLabel(subject.bytes) + " · " + (subject.count == 1 ? "1 process" : "\(subject.count) processes")
-    }
+    private var subtitle: String { chat.topic?.detail ?? "" }
 
     private var opening: some View {
         VStack(alignment: .leading, spacing: 10) {
             Text("Ask Scout about \(chat.title)").font(.title3.weight(.semibold))
-            ForEach(starters, id: \.self) { text in
+            ForEach(chat.topic?.starters ?? [], id: \.self) { text in
                 Button(text) { chat.send(text) }.buttonStyle(.bordered).buttonBorderShape(.capsule)
             }
         }
