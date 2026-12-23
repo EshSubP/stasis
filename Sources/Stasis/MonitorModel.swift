@@ -18,6 +18,7 @@ final class MonitorModel {
     var showingTerminal = false
     #endif
     let scout = ScoutLibrary()
+    let chat = ScoutChat()
     let reclaimer = Reclaimer()
     let freezer = Freezer()
     let monitor = Monitor()
@@ -46,6 +47,18 @@ final class MonitorModel {
     @ObservationIgnored private var pending: Task<Void, Never>?
     @ObservationIgnored private var sampling = false
     @ObservationIgnored var onSample: ((Snapshot) -> Void)?
+
+    /// Opens the Ask Scout window about one process, or about the whole Mac.
+    func ask(about node: ProcessNode? = nil) {
+        guard let snapshot else { return }
+        guard let node, let subject = ScoutSubject.inventory(snapshot.projects).first(where: { $0.path == node.path }) else {
+            return chat.open(nil, facts: snapshot.scoutFacts, library: scout)
+        }
+        Task {
+            let points = await monitor.scoutHistory(for: subject.largest.id)
+            chat.open(subject, facts: ScoutReport(subject: subject, snapshot: snapshot, points: points).facts(), library: scout)
+        }
+    }
 
     func setMainVisible(_ visible: Bool) {
         guard mainVisible != visible else { return }

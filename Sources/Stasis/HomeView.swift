@@ -86,6 +86,8 @@ struct HomeView: View {
     let updated: Date
     let open: (Panel) -> Void
     let openProject: (ProcessKit.Group) -> Void
+    /// Opens Ask Scout about a process, or about the whole Mac when there is none.
+    let ask: (ProcessNode?) -> Void
 
     @Environment(Freezer.self) private var freezer
     @Environment(Reclaimer.self) private var reclaimer
@@ -163,7 +165,8 @@ struct HomeView: View {
     private func header(_ ready: [AgentSession]) -> some View {
         let bytes = ready.reduce(UInt64(0)) { $0 + $1.bytes }
         return HStack(alignment: .center, spacing: 16) {
-            resourceIcon("Scout", size: 58).accessibilityHidden(true)
+            Button { ask(nil) } label: { resourceIcon("Scout", size: 58) }
+                .buttonStyle(.plain).accessibilityLabel("Ask Scout").help("Ask Scout about this Mac")
             VStack(alignment: .leading, spacing: 4) {
                 Text(ready.isEmpty ? "Nothing quiet to rest" : "About \(memoryLabel(bytes)) can rest")
                     .font(.system(size: 28, weight: .bold)).monospacedDigit()
@@ -318,7 +321,11 @@ struct HomeView: View {
             Text(name).fontWeight(.medium).lineLimit(1)
             Text(note).font(.callout).foregroundStyle(.secondary).lineLimit(1)
             Spacer(minLength: 8)
-            Text(memoryLabel(bytes)).foregroundStyle(.secondary).monospacedDigit()
+            if let node {
+                Button { ask(node) } label: { Image(systemName: "questionmark.bubble") }
+                    .buttonStyle(.borderless).accessibilityLabel("Ask Scout about \(name)").help("Ask Scout about \(name)")
+            }
+            Text(memoryLabel(bytes)).foregroundStyle(.secondary).monospacedDigit().frame(width: 70, alignment: .trailing)
             HStack(spacing: 8) {
                 if ending {
                     Text("Ending…").font(.callout).foregroundStyle(.secondary)
@@ -335,7 +342,9 @@ struct HomeView: View {
         }
         .padding(.leading, 36).padding(.trailing, 12).frame(minHeight: 40)
         .contextMenu {
+            if let node { Button("Ask Scout…") { ask(node) } }
             if let node, endable {
+                Divider()
                 Button(node.children.isEmpty ? "End Process…" : "End Process Tree…") { reclaimer.request = .end(node, force: false) }
                 Button(node.children.isEmpty ? "Force End…" : "Force End Tree…") { reclaimer.request = .end(node, force: true) }
             }

@@ -107,7 +107,7 @@ private struct MonitorWindow: View {
                     HomeView(snapshot: snapshot, updated: updated, open: { panel = $0 }, openProject: { project in
                         selection = project
                         panel = .processes
-                    }, expanded: $model.homeExpanded)
+                    }, ask: { model.ask(about: $0) }, expanded: $model.homeExpanded)
                 } else {
                     ProgressView("Reading system usage…")
                 }

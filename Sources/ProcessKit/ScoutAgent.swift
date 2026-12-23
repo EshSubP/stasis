@@ -31,6 +31,12 @@ package enum ScoutAgent: String, CaseIterable, Sendable {
         return try await Self.run(executable, arguments, input: report.prompt(focus))
     }
 
+    /// One answer to a prompt built by `ScoutQuestion`. Nothing is kept between calls.
+    package func ask(_ prompt: String) async throws -> String {
+        guard let executable else { throw ScoutError.unavailable }
+        return try await Self.run(executable, arguments, input: prompt)
+    }
+
     // Use private, short-lived files so a verbose CLI cannot block on a full pipe.
     static func run(_ executable: URL, _ arguments: [String], input: String, timeout: Duration = .seconds(60)) async throws -> String {
         let manager = FileManager.default
