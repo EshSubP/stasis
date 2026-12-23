@@ -226,21 +226,6 @@ enum TerminalApp: String, CaseIterable, Identifiable {
 
     /// Nil on success. Values travel as arguments, never as script text.
     func open(directory: String, line: String) async -> String? {
-        let process = Process()
-        let errors = Pipe()
-        process.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
-        process.arguments = ["-e", script, directory, line]
-        process.standardOutput = FileHandle.nullDevice
-        process.standardError = errors
-        return await withCheckedContinuation { done in
-            process.terminationHandler = { ended in
-                let text = String(decoding: errors.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
-                done.resume(returning: ended.terminationStatus == 0 ? nil : text.trimmingCharacters(in: .whitespacesAndNewlines))
-            }
-            do { try process.run() } catch {
-                process.terminationHandler = nil
-                done.resume(returning: error.localizedDescription)
-            }
-        }
+        await appleScript(script, [directory, line]).problem
     }
 }

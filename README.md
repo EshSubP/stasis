@@ -82,6 +82,13 @@ Rested sessions appear under Shadows, and Wake resumes one in a terminal tab. Th
 
 The window draws on the blurred desktop and follows the system's light or dark setting. View > Appearance overrides it.
 
+Click a line inside a project to go to it. Stasis walks up from the process to what hosts it and brings that to the front:
+
+- **Ghostty:** the exact tab or split. A Claude Code tab is found by its conversation title. Otherwise Ghostty does not say which terminal device a tab holds, so Stasis writes a one-off title to the process's own terminal device, finds the tab by it, and writes the old title back. The first use asks for permission to control Ghostty.
+- **Terminal:** the exact tab, by its terminal device.
+- **tmux:** the pane is selected in its session. If a terminal is showing that session, its tab comes forward. If none is, a new tab attaches to it.
+- **Anything else,** such as an editor's built-in terminal: the app comes forward, without picking a window.
+
 ## System Overview
 
 The overview shows macOS memory pressure, estimated physical memory in use, system-wide CPU utilization across all cores, and swap space in use. CPU needs two samples. A dash indicates that a measurement is unavailable.

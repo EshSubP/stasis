@@ -95,6 +95,8 @@ struct HomeView: View {
     @AppStorage("freezerTerminal") private var terminal = TerminalApp.installed[0]
     @Binding var expanded: Set<ProcessKit.Group>
     @State private var asking: Ask?
+    /// Why a line could not be brought to the front.
+    @State private var lost: String?
 
     /// Sessions waiting for the user to confirm that they may end.
     private struct Ask: Identifiable {
@@ -150,6 +152,9 @@ struct HomeView: View {
             .padding(.horizontal, 28).padding(.top, 18).padding(.bottom, 24)
             .frame(maxWidth: .infinity)
         }
+        .alert("Could Not Go There", isPresented: Binding(get: { lost != nil }, set: { if !$0 { lost = nil } })) {
+            Button("OK") {}
+        } message: { Text(lost ?? "") }
         .alert(asking.map { "Rest \($0.name)?" } ?? "", isPresented: Binding(get: { asking != nil }, set: { if !$0 { asking = nil } }),
                presenting: asking) { ask in
             Button(ask.sessions.count == 1 ? "Rest" : "Rest \(ask.sessions.count)") { freezer.freeze(ask.sessions) }
@@ -280,8 +285,8 @@ struct HomeView: View {
         return VStack(spacing: 0) {
             ForEach(sessions.prefix(8)) { session in
                 Divider().padding(.leading, 36)
-                item(icon: "bubble.left.and.text.bubble.right", name: session.title,
-                     note: sessionNote(session), bytes: session.bytes, node: place.node(session.id.process)) {
+                item(icon: "bubble.left.and.text.bubble.right", name: session.title, note: sessionNote(session),
+                     bytes: session.bytes, pid: session.id.process.pid, node: place.node(session.id.process)) {
                     if session.freezeBlock == nil {
                         Button("Rest") { asking = Ask(name: session.title, sessions: [session]) }
                             .controlSize(.small).disabled(freezer.unreadable)
@@ -291,7 +296,7 @@ struct HomeView: View {
             ForEach(commands.prefix(6)) { node in
                 Divider().padding(.leading, 36)
                 item(icon: node.ports.isEmpty ? "terminal" : "server.rack", name: node.name,
-                     note: node.ports.first.map { "Port \($0)" } ?? node.activity, bytes: node.bytes, node: node) {
+                     note: node.ports.first.map { "Port \($0)" } ?? node.activity, bytes: node.bytes, pid: node.id.pid, node: node) {
                     Button("Put Aside…") { freezer.prepare(node) }.controlSize(.small).disabled(freezer.unreadable)
                 }
             }
@@ -312,16 +317,30 @@ struct HomeView: View {
         return "\(session.agent) · idle \(span(age))"
     }
 
-    /// `node` is what End would stop. Stasis and what launched it get no End.
-    private func item(icon: String, name: String, note: String, bytes: UInt64, node: ProcessNode?,
+    /// Brings the terminal tab or app that `pid` runs in to the front.
+    private func go(_ pid: Int32, _ name: String) {
+        Task {
+            if let problem = await Jump.go(to: pid, titles: [name], terminal: terminal) { lost = "\(name): \(problem)" }
+        }
+    }
+
+    /// `pid` is what clicking the line goes to. `node` is what End would stop. Stasis and what launched it get no End.
+    private func item(icon: String, name: String, note: String, bytes: UInt64, pid: Int32, node: ProcessNode?,
                       @ViewBuilder action: () -> some View) -> some View {
         let endable = node.map { node in !Reclaim.own.contains(where: node.contains(pid:)) } ?? false
         let ending = node.map { reclaimer.ending[$0.id] != nil } ?? false
         return HStack(spacing: 10) {
-            Image(systemName: icon).foregroundStyle(.secondary).frame(width: 22)
-            Text(name).fontWeight(.medium).lineLimit(1)
-            Text(note).font(.callout).foregroundStyle(.secondary).lineLimit(1)
-            Spacer(minLength: 8)
+            Button { go(pid, name) } label: {
+                HStack(spacing: 10) {
+                    Image(systemName: icon).foregroundStyle(.secondary).frame(width: 22)
+                    Text(name).fontWeight(.medium).lineLimit(1)
+                    Text(note).font(.callout).foregroundStyle(.secondary).lineLimit(1)
+                    Image(systemName: "arrow.up.forward").font(.caption.weight(.semibold)).foregroundStyle(.tertiary)
+                    Spacer(minLength: 8)
+                }.frame(maxHeight: .infinity).contentShape(Rectangle())
+            }
+            .buttonStyle(.plain).help("Go to the tab or app \(name) runs in")
+            .accessibilityHint("Brings its terminal tab or app to the front")
             Text(memoryLabel(bytes)).foregroundStyle(.secondary).monospacedDigit().frame(width: 70, alignment: .trailing)
             HStack(spacing: 8) {
                 if ending {
@@ -339,6 +358,7 @@ struct HomeView: View {
         }
         .padding(.leading, 36).padding(.trailing, 12).frame(minHeight: 40)
         .contextMenu {
+            Button("Go to Its Tab or App") { go(pid, name) }
             if let node { Button("Ask Scout About \(name)…") { ask(.process(node)) } }
             if let node, endable {
                 Divider()

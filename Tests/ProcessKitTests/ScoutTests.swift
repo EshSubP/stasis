@@ -164,3 +164,19 @@ private func fixture(_ pid: Int32, path: String, children: [ProcessNode] = []) -
     #expect(apps.contains("the Applications group"))
     #expect(!apps.contains("Agent sessions"))
 }
+
+@Test func whereaboutsReadsBundlesSocketsAndPanes() throws {
+    #expect(Whereabouts.bundle("/Applications/Cursor.app/Contents/Frameworks/Cursor Helper.app/Contents/MacOS/Cursor Helper") == "/Applications/Cursor.app")
+    #expect(Whereabouts.bundle("/opt/homebrew/bin/tmux") == nil)
+    #expect(Whereabouts.socket(["tmux", "-L", "work", "-f", "/tmp/conf", "new-session", "-d"]) == ["-L", "work"])
+    #expect(Whereabouts.socket(["tmux", "-f", "-L", "-S/tmp/sock", "new"]) == ["-S", "/tmp/sock"])
+    #expect(Whereabouts.socket(["tmux", "new-session", "-L", "x"]).isEmpty)
+    let panes = "/dev/ttys001\tmain\t@0\t%0\n/dev/ttys002\tmy work\t@3\t%7\n"
+    let pane = try #require(TmuxPane.parse(panes: panes, clients: "/dev/ttys009\t42\tmy work\n", terminal: "/dev/ttys002", socket: ["-L", "w"]))
+    #expect(pane.session == "my work" && pane.window == "@3" && pane.pane == "%7")
+    #expect(pane.clientTerminal == "/dev/ttys009" && pane.clientPID == 42)
+    #expect(pane.attach == "tmux -L w attach-session -t '=my work'")
+    #expect(TmuxPane.parse(panes: panes, clients: "", terminal: "/dev/ttys001", socket: [])?.clientPID == nil)
+    #expect(TmuxPane.parse(panes: panes, clients: "", terminal: "/dev/ttys003", socket: []) == nil)
+    #expect(Whereabouts.find(getpid()).tmux == nil)
+}
