@@ -1,0 +1,93 @@
+import SwiftUI
+import ProcessKit
+import ChromeKit
+#if STASIS_TERMINAL
+import ScoutTerminal
+#endif
+
+enum Panel { case overview, timeline, processes, chrome, agents, scout, freezer }
+
+/// One owner for live sampling and history, independent of either window.
+@MainActor @Observable
+final class MonitorModel {
+    #if STASIS_TERMINAL
+    let terminal = TerminalSession()
+    var showingTerminal = false
+    #endif
+    let scout = ScoutLibrary()
+    let reclaimer = Reclaimer()
+    let freezer = Freezer()
+    let monitor = Monitor()
+    let tabFeed = TabFeed()
+    private(set) var snapshot: Snapshot?
+    private(set) var updated = Date.now
+    private(set) var history = [Double]()
+    var query = ""
+    var expanded = Set<ProcessID>()
+    var selection: ProcessKit.Group? {
+        didSet {
+            query = ""
+            expanded.removeAll()
+        }
+    }
+    var panel = Panel.overview {
+        didSet {
+            if [.agents, .freezer].contains(panel) && oldValue != panel { refresh() }
+        }
+    }
+
+    @ObservationIgnored private var mainVisible = false
+    @ObservationIgnored private var companionVisible = false
+    @ObservationIgnored private var pending: Task<Void, Never>?
+    @ObservationIgnored private var sampling = false
+    @ObservationIgnored var onSample: ((Snapshot) -> Void)?
+
+    func setMainVisible(_ visible: Bool) {
+        guard mainVisible != visible else { return }
+        mainVisible = visible
+        if visible { refresh() }
+    }
+
+    func setCompanionVisible(_ visible: Bool) {
+        guard companionVisible != visible else { return }
+        companionVisible = visible
+        if visible && !mainVisible { refresh() }
+    }
+
+    func start() {
+        TabMapSetup.refresh()
+        tabFeed.start()
+        if pending == nil { schedule(after: 0) }
+    }
+
+    private func refresh() {
+        guard !sampling, pending != nil else { return }
+        schedule(after: 0)
+    }
+
+    private func schedule(after delay: Int) {
+        pending?.cancel()
+        pending = Task { [weak self] in
+            if delay > 0 {
+                do { try await Task.sleep(for: .seconds(delay)) } catch { return }
+            }
+            guard let self, !Task.isCancelled else { return }
+            sampling = true
+            let next = await monitor.sample(includeAgents: mainVisible && [.agents, .freezer].contains(panel), recordHistory: true)
+            sampling = false
+            snapshot = next
+            updated = .now
+            reclaimer.settle(next, at: updated)
+            freezer.settle(next.sessions, at: updated)
+            if !next.projects.contains(where: { $0.id == selection }) {
+                selection = next.projects.first?.id
+            }
+            if let used = next.used {
+                history = Array(history.suffix(59)) + [Double(used)]
+            }
+            onSample?(next)
+            pending = nil
+            schedule(after: mainVisible || companionVisible ? 2 : 15)
+        }
+    }
+}

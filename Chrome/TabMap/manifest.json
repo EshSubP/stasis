@@ -1,0 +1,12 @@
+{
+  "manifest_version": 3,
+  "name": "Stasis Tab Map",
+  "version": "0.3.0",
+  "description": "Tell Stasis on this Mac which Chrome process each tab uses. Unload or show the tabs you pick there.",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEApGSgr2VZ2fsADeM+bwfacf8i5FZn5MsTUbh939FaxY1Fnf9BhTcBUO4Ul938ReRXoC9wLBZWdxyu4gE5QMKxbXvpk0Go/oVjHnOtaFog0EerznPTpcqq7s3vsaK9c4XgBDvWXD64jTwD4rOh9UKpnqtUHhFPvztsxYiXINRl+8/Jmff5c1sUeEOy7NmflHGyHYh05gRqfpkfrvS9F7vYgMheIlF7bDgXutJwoiB/fiAgIaPV2dCW1FRpH57scmZnIbEe2zNHGkkV30B1yjv9elgGeGBbgu+XSOfEWTg2hjQBnefa5jaNuaeIuN+OtDAitzqRtUpuZrxUg6BAeu0akQIDAQAB",
+  "minimum_chrome_version": "120",
+  "incognito": "not_allowed",
+  "permissions": ["tabs", "webNavigation", "nativeMessaging", "alarms", "favicon"],
+  "action": {"default_title": "Reconnect to Stasis"},
+  "background": {"service_worker": "worker.js", "type": "module"}
+}
