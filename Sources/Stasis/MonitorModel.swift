@@ -51,6 +51,11 @@ final class MonitorModel {
     /// Opens the Ask Scout window about one process, or about the whole Mac.
     func ask(about node: ProcessNode? = nil) {
         guard let snapshot else { return }
+        // Claude Code is asked through the login most of the running sessions use.
+        let folders = snapshot.sessions.compactMap(\.claude).map { $0.folder ?? "" }
+        if let common = Dictionary(grouping: folders, by: { $0 }).max(by: { $0.value.count < $1.value.count })?.key {
+            chat.claudeFolder = common.isEmpty ? nil : common
+        }
         guard let node, let subject = ScoutSubject.inventory(snapshot.projects).first(where: { $0.path == node.path }) else {
             return chat.open(nil, facts: snapshot.scoutFacts, library: scout)
         }

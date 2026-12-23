@@ -222,12 +222,14 @@ enum TerminalApp: String, CaseIterable, Identifiable {
         }
     }
 
+    func open(_ item: Frozen) async -> String? { await open(directory: item.directory, line: item.line) }
+
     /// Nil on success. Values travel as arguments, never as script text.
-    func open(_ item: Frozen) async -> String? {
+    func open(directory: String, line: String) async -> String? {
         let process = Process()
         let errors = Pipe()
         process.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
-        process.arguments = ["-e", script, item.directory, item.line]
+        process.arguments = ["-e", script, directory, line]
         process.standardOutput = FileHandle.nullDevice
         process.standardError = errors
         return await withCheckedContinuation { done in

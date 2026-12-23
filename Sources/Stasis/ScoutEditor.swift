@@ -143,7 +143,7 @@ struct ScoutEditor: View {
         work = Task {
             defer { work = nil }
             do {
-                let result = try await agent.explain(report, focus: focus)
+                let result = try await agent.explain(report, focus: focus, claudeFolder: model.chat.claudeFolder)
                 try Task.checkCancellation()
                 suggestion = result
                 answerSource = agent.rawValue

@@ -8,7 +8,8 @@ final class ScoutChat {
     struct Turn: Identifiable {
         let id = UUID()
         let question: String
-        let agent: ScoutAgent
+        /// The tool and model that were asked, such as "Claude Code · haiku".
+        let source: String
         let asked = Date.now
         var answer: String?
         var problem: String?
@@ -20,17 +21,37 @@ final class ScoutChat {
     private(set) var facts = [String]()
     private(set) var turns = [Turn]()
     var draft = ""
-    var agent: ScoutAgent {
-        didSet { UserDefaults.standard.set(agent.rawValue, forKey: "scoutAgent") }
+    private(set) var brain: ScoutBrain
+    /// The model picked for each tool. Empty means the tool's own default.
+    private(set) var models = [ScoutBrain: String]()
+    /// What Ollama has installed, read when the window opens.
+    private(set) var ollama = [String]()
+    /// The conversation the tool keeps on disk, while the tool, model and subject stay the same.
+    private(set) var session: ScoutSession?
+    /// Where Claude Code keeps the login to use. Nil is ~/.claude.
+    var claudeFolder: String? {
+        didSet { UserDefaults.standard.set(claudeFolder ?? "", forKey: "scoutClaudeFolder") }
     }
     var busy: Bool { work != nil }
     var title: String { subject?.title ?? "This Mac" }
+    var model: String { models[brain] ?? "" }
+    var source: String { model.isEmpty ? brain.rawValue : "\(brain.rawValue) · \(model)" }
     private var work: Task<Void, Never>?
     @ObservationIgnored private var panel: NSPanel?
 
     init() {
-        let saved = UserDefaults.standard.string(forKey: "scoutAgent").flatMap(ScoutAgent.init)
-        agent = saved ?? (ScoutAgent.codex.executable == nil ? .claude : .codex)
+        let defaults = UserDefaults.standard
+        let saved = defaults.string(forKey: "scoutBrain").flatMap(ScoutBrain.init)
+        brain = saved ?? (ScoutBrain.codex.installed ? .codex : .claude)
+        for brain in ScoutBrain.allCases { models[brain] = defaults.string(forKey: "scoutModel." + brain.rawValue) ?? "" }
+        claudeFolder = defaults.string(forKey: "scoutClaudeFolder").flatMap { $0.isEmpty ? nil : $0 }
+    }
+
+    func pick(_ brain: ScoutBrain, model: String) {
+        self.brain = brain
+        models[brain] = model
+        UserDefaults.standard.set(brain.rawValue, forKey: "scoutBrain")
+        UserDefaults.standard.set(model, forKey: "scoutModel." + brain.rawValue)
     }
 
     /// A different subject starts a new conversation. The same one keeps what was said, with fresh readings.
@@ -39,10 +60,18 @@ final class ScoutChat {
             cancel()
             turns = []
             draft = ""
+            session = nil
         }
         self.subject = subject
         self.facts = facts
         show(library)
+        Task {
+            ollama = await ScoutOllama.models()
+            // Ollama has no default model, so the smallest installed one stands in.
+            if models[.ollama, default: ""].isEmpty || !ollama.contains(models[.ollama] ?? ""), let first = ollama.first {
+                models[.ollama] = first
+            }
+        }
     }
 
     func send(_ text: String? = nil) {
@@ -50,20 +79,23 @@ final class ScoutChat {
         guard !question.isEmpty, !busy else { return }
         if text == nil { draft = "" }
         let earlier = turns.compactMap { turn in turn.answer.map { (question: turn.question, answer: $0) } }
-        let prompt = ScoutQuestion.prompt(facts: facts, question: question, earlier: earlier)
-        let turn = Turn(question: question, agent: agent)
+        let turn = Turn(question: question, source: source)
         turns.append(turn)
-        work = Task { [agent] in
-            var answer: String?
+        work = Task { [brain, model, session, facts, claudeFolder] in
+            var reply: ScoutReply?
             var problem: String?
-            do { answer = try await agent.ask(prompt) }
-            catch is CancellationError { problem = "Cancelled." }
+            do {
+                reply = try await brain.ask(facts: facts, question: question, earlier: earlier, model: model,
+                                            session: session, claudeFolder: claudeFolder)
+            } catch is CancellationError { problem = "Cancelled." }
             catch { problem = error.localizedDescription }
             // The conversation may have been replaced while this was out.
             if let i = turns.firstIndex(where: { $0.id == turn.id }) {
-                turns[i].answer = answer
+                turns[i].answer = reply?.text
                 turns[i].problem = problem
                 turns[i].seconds = Int(Date.now.timeIntervalSince(turn.asked))
+                // A failed turn can leave the saved conversation unusable, so the next one starts afresh.
+                self.session = reply?.session
                 work = nil
             }
         }
@@ -72,7 +104,18 @@ final class ScoutChat {
     func cancel() {
         work?.cancel()
         work = nil
+        session = nil
         if let i = turns.indices.last, turns[i].answer == nil, turns[i].problem == nil { turns[i].problem = "Cancelled." }
+    }
+
+    /// Opens the saved conversation in a terminal tab, where it carries on as an ordinary session.
+    func continueInTerminal(_ terminal: TerminalApp) {
+        guard let command = session?.command, let folder = try? ScoutSession.workspace() else { return }
+        Task {
+            if let failure = await terminal.open(directory: folder.path, line: "cd \(Shell.quote(folder.path)) && \(command)") {
+                if let i = turns.indices.last { turns[i].problem = "\(terminal.rawValue) did not open a tab. " + failure }
+            }
+        }
     }
 
     private func show(_ library: ScoutLibrary) {
@@ -104,8 +147,11 @@ struct AskView: View {
     @Bindable var chat: ScoutChat
     @Environment(ScoutLibrary.self) private var library
     @FocusState private var typing: Bool
+    @AppStorage("freezerTerminal") private var terminal = TerminalApp.installed[0]
     @State private var showingSent = false
     @State private var noted = Set<UUID>()
+    @State private var naming: ScoutBrain?
+    @State private var typed = ""
 
     private var starters: [String] {
         chat.subject == nil ? ["What is using the most memory?", "Why is memory tight?"]
@@ -136,6 +182,46 @@ struct AskView: View {
         .frame(minWidth: 340, minHeight: 380)
         .background(Glass(material: .popover).ignoresSafeArea())
         .onAppear { typing = true }
+        .alert("Model for \(naming?.rawValue ?? "")", isPresented: Binding(get: { naming != nil }, set: { if !$0 { naming = nil } })) {
+            TextField("Model name", text: $typed)
+            Button("Use") {
+                let name = typed.trimmingCharacters(in: .whitespacesAndNewlines)
+                if let naming, !name.isEmpty { chat.pick(naming, model: name) }
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("Type the name exactly as the tool expects it. If your account cannot use it, the answer says so.")
+        }
+    }
+
+    /// One line of the model menu, ticked when it is the current choice.
+    private func choice(_ brain: ScoutBrain, _ model: String, _ label: String) -> some View {
+        Button { chat.pick(brain, model: model) } label: {
+            if chat.brain == brain && chat.model == model { Label(label, systemImage: "checkmark") } else { Text(label) }
+        }
+    }
+
+    private var picker: some View {
+        Menu {
+            ForEach(ScoutBrain.allCases, id: \.self) { brain in
+                Section(brain.installed ? brain.rawValue : brain.rawValue + " (not installed)") {
+                    if brain == .ollama {
+                        ForEach(chat.ollama, id: \.self) { choice(brain, $0, $0) }
+                        if chat.ollama.isEmpty { Text(brain.installed ? "Ollama is not running" : "Not installed") }
+                    } else {
+                        choice(brain, "", "Default")
+                        ForEach(brain.models, id: \.self) { choice(brain, $0, $0.capitalized) }
+                        let custom = chat.models[brain] ?? ""
+                        if !custom.isEmpty && !brain.models.contains(custom) { choice(brain, custom, custom) }
+                        Button("Other Model…") { typed = ""; naming = brain }
+                    }
+                }.disabled(!brain.installed)
+            }
+        } label: {
+            Text(chat.source).lineLimit(1)
+        }
+        .menuStyle(.button).fixedSize().disabled(chat.busy)
+        .accessibilityLabel("Answered by \(chat.source)")
     }
 
     private var header: some View {
@@ -146,11 +232,7 @@ struct AskView: View {
                 Text(subtitle).font(.callout).foregroundStyle(.secondary).lineLimit(1).monospacedDigit()
             }
             Spacer(minLength: 8)
-            Picker("Answered by", selection: $chat.agent) {
-                ForEach(ScoutAgent.allCases, id: \.self) { agent in
-                    Text(agent.executable == nil ? agent.rawValue + " (not installed)" : agent.rawValue).tag(agent)
-                }
-            }.labelsHidden().fixedSize().disabled(chat.busy)
+            picker
         }.padding(.horizontal, 16).padding(.bottom, 12)
     }
 
@@ -178,7 +260,7 @@ struct AskView: View {
                 resourceIcon("Scout", size: 22).accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 6) {
                     if let answer = turn.answer {
-                        Text("\(turn.agent.rawValue) · \(turn.seconds)s").font(.callout).foregroundStyle(.secondary)
+                        Text("\(turn.source) · \(turn.seconds)s").font(.callout).foregroundStyle(.secondary)
                         Text(answer).lineSpacing(3).textSelection(.enabled)
                         HStack(spacing: 12) {
                             Button("Copy") {
@@ -191,11 +273,11 @@ struct AskView: View {
                             }
                         }.buttonStyle(.link).font(.callout)
                     } else if let problem = turn.problem {
-                        Text(turn.agent.rawValue).font(.callout).foregroundStyle(.secondary)
+                        Text(turn.source).font(.callout).foregroundStyle(.secondary)
                         Label(problem, systemImage: "exclamationmark.triangle")
                     } else {
                         TimelineView(.periodic(from: turn.asked, by: 1)) { context in
-                            Text("\(turn.agent.rawValue) · \(max(0, Int(context.date.timeIntervalSince(turn.asked))))s")
+                            Text("\(turn.source) · \(max(0, Int(context.date.timeIntervalSince(turn.asked))))s")
                                 .font(.callout).foregroundStyle(.secondary).monospacedDigit()
                         }
                         HStack(spacing: 10) {
@@ -214,7 +296,7 @@ struct AskView: View {
         guard let subject = chat.subject else { return }
         let text = [library.notes[subject.id]?.text, answer].compactMap { $0 }.joined(separator: "\n\n")
         do {
-            try library.update(subject.id, ScoutNote(id: subject.id, name: subject.name, text: text, source: turn.agent.rawValue))
+            try library.update(subject.id, ScoutNote(id: subject.id, name: subject.name, text: text, source: turn.source))
             noted.insert(turn.id)
         } catch {}
     }
@@ -238,9 +320,14 @@ struct AskView: View {
             .background(Color.primary.opacity(0.07), in: RoundedRectangle(cornerRadius: 20))
             .overlay(RoundedRectangle(cornerRadius: 20).strokeBorder(Color.primary.opacity(0.1)))
             HStack(spacing: 4) {
-                Text("Goes to \(chat.agent.rawValue) with software names and readings. No paths or project names.")
+                Text(chat.brain.local ? "Answered on this Mac by \(chat.model). Nothing is sent anywhere."
+                     : "Goes to \(chat.brain.rawValue) with software names and readings. No paths or project names.")
                     .lineLimit(2)
                 Spacer(minLength: 4)
+                if chat.session?.command != nil, !chat.busy {
+                    Button("Continue in \(terminal.rawValue)") { chat.continueInTerminal(terminal) }.buttonStyle(.link)
+                        .help("Opens this conversation as an ordinary \(chat.session?.brain.rawValue ?? "") session, with its usual tools")
+                }
                 Button("What Is Sent") { showingSent = true }.buttonStyle(.link)
                     .popover(isPresented: $showingSent, arrowEdge: .top) {
                         ScrollView {

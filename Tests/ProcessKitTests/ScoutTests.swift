@@ -125,3 +125,25 @@ private func fixture(_ pid: Int32, path: String, children: [ProcessNode] = []) -
         #expect(!snapshot.scoutFacts.joined().contains(value))
     }
 }
+
+@Test func scoutReadsCodexEventsAndBuildsResumeCommands() throws {
+    let lines = """
+    {"type":"thread.started","thread_id":"abc"}
+    not json
+    {"type":"item.completed","item":{"type":"error","message":"a warning"}}
+    {"type":"item.completed","item":{"type":"agent_message","text":"Hello"}}
+    """
+    let events = ScoutBrain.codexEvents(Data(lines.utf8))
+    #expect(events.thread == "abc")
+    #expect(events.text == "Hello")
+    #expect(events.problem == nil)
+    let failed = ScoutBrain.codexEvents(Data(#"{"type":"error","message":"No such model"}"#.utf8))
+    #expect(failed.text == nil)
+    #expect(failed.problem == "No such model")
+    #expect(ScoutSession(brain: .codex, model: "", id: "abc", folder: nil).command == "codex resume abc")
+    #expect(ScoutSession(brain: .claude, model: "", id: "abc", folder: "/tmp/my folder").command
+            == "env 'CLAUDE_CONFIG_DIR=/tmp/my folder' claude --resume abc")
+    #expect(ScoutSession(brain: .ollama, model: "m", id: "", folder: nil).command == nil)
+    #expect(ScoutQuestion.prompt(facts: ["Executable: x"], question: "Why?", rules: false) == "Question: Why?")
+    #expect(ScoutBrain.clip(String(repeating: "x", count: 5000)).count == 4001)
+}
