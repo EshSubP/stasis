@@ -171,12 +171,13 @@ private func fixture(_ pid: Int32, path: String, children: [ProcessNode] = []) -
     #expect(Whereabouts.socket(["tmux", "-L", "work", "-f", "/tmp/conf", "new-session", "-d"]) == ["-L", "work"])
     #expect(Whereabouts.socket(["tmux", "-f", "-L", "-S/tmp/sock", "new"]) == ["-S", "/tmp/sock"])
     #expect(Whereabouts.socket(["tmux", "new-session", "-L", "x"]).isEmpty)
-    let panes = "/dev/ttys001\tmain\t@0\t%0\n/dev/ttys002\tmy work\t@3\t%7\n"
-    let pane = try #require(TmuxPane.parse(panes: panes, clients: "/dev/ttys009\t42\tmy work\n", terminal: "/dev/ttys002", socket: ["-L", "w"]))
-    #expect(pane.session == "my work" && pane.window == "@3" && pane.pane == "%7")
-    #expect(pane.clientTerminal == "/dev/ttys009" && pane.clientPID == 42)
-    #expect(pane.attach == "tmux -L w attach-session -t '=my work'")
-    #expect(TmuxPane.parse(panes: panes, clients: "", terminal: "/dev/ttys001", socket: [])?.clientPID == nil)
-    #expect(TmuxPane.parse(panes: panes, clients: "", terminal: "/dev/ttys003", socket: []) == nil)
+    let panes = "/dev/ttys001 $0 @0 %0\n/dev/ttys002 $4 @3 %7\nbroken line\n"
+    let pane = try #require(TmuxPane.parse(panes: panes, terminal: "/dev/ttys002", socket: ["-L", "w"]))
+    #expect(pane.session == "$4" && pane.window == "@3" && pane.pane == "%7")
+    #expect(TmuxPane.parse(panes: panes, terminal: "/dev/ttys003", socket: []) == nil)
+    let clients = TmuxPane.parse(clients: "42 $4\nnot a client\n7 $0\n")
+    #expect(clients.map(\.pid) == [42, 7] && clients.first?.session == "$4")
+    #expect(TmuxPane.attach(socket: ["-L", "my w"], session: "$4") == "tmux -L 'my w' attach-session -t '$4'")
+    #expect(TmuxPane.attach(socket: []) == "tmux attach-session")
     #expect(Whereabouts.find(getpid()).tmux == nil)
 }

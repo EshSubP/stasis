@@ -3,7 +3,7 @@ import Foundation
 
 /// Where a process can be seen: its terminal device, the tmux server above it, and the app that hosts it.
 package struct Whereabouts: Sendable, Equatable {
-    /// Such as /dev/ttys012. Nil when it has no terminal.
+    /// The terminal its host gave it, such as /dev/ttys012: the outermost one, since a tool may nest another inside. Nil when it has none.
     package var terminal: String?
     /// What reaches its tmux server, such as ["-L", "work"]. Nil outside tmux.
     package var tmux: [String]?
@@ -32,7 +32,7 @@ package struct Whereabouts: Sendable, Equatable {
             } else if found.bundle != nil {
                 break
             } else {
-                if found.terminal == nil, info.kp_eproc.e_tdev != -1, let name = devname(info.kp_eproc.e_tdev, S_IFCHR) {
+                if found.tmux == nil, info.kp_eproc.e_tdev != -1, let name = devname(info.kp_eproc.e_tdev, S_IFCHR) {
                     let device = String(cString: name)
                     if device.hasPrefix("ttys") { found.terminal = "/dev/" + device }
                 }
@@ -62,30 +62,35 @@ package struct Whereabouts: Sendable, Equatable {
     }
 }
 
-/// The tmux pane a terminal device belongs to.
+/// The tmux pane a terminal device belongs to, by tmux's own IDs such as $3, @11 and %17.
 package struct TmuxPane: Sendable, Equatable {
     package let socket: [String]
     package let session: String
     package let window: String
     package let pane: String
-    /// A terminal that is showing this session now, and the tmux client running in it.
-    package let clientTerminal: String?
-    package let clientPID: Int32?
 
+    // IDs hold no spaces. Names can, and without a language setting tmux prints tabs as underscores.
     package static func find(socket: [String], terminal: String) -> TmuxPane? {
-        guard let panes = run(socket + ["list-panes", "-a", "-F", "#{pane_tty}\t#{session_name}\t#{window_id}\t#{pane_id}"]) else { return nil }
-        let clients = run(socket + ["list-clients", "-F", "#{client_tty}\t#{client_pid}\t#{client_session}"]) ?? ""
-        return parse(panes: panes, clients: clients, terminal: terminal, socket: socket)
+        run(socket + ["list-panes", "-a", "-F", "#{pane_tty} #{session_id} #{window_id} #{pane_id}"])
+            .flatMap { parse(panes: $0, terminal: terminal, socket: socket) }
     }
 
-    static func parse(panes: String, clients: String, terminal: String, socket: [String]) -> TmuxPane? {
-        func rows(_ text: String) -> [[String]] {
-            text.split(whereSeparator: \.isNewline).map { $0.split(separator: "\t", omittingEmptySubsequences: false).map(String.init) }
+    /// The tmux clients on this server: terminals that are showing one of its sessions now.
+    package static func clients(socket: [String]) -> [(pid: Int32, session: String)] {
+        parse(clients: run(socket + ["list-clients", "-F", "#{client_pid} #{session_id}"]) ?? "")
+    }
+
+    static func parse(panes: String, terminal: String, socket: [String]) -> TmuxPane? {
+        panes.split(whereSeparator: \.isNewline).map { $0.split(separator: " ").map(String.init) }
+            .first { $0.count == 4 && $0[0] == terminal }
+            .map { TmuxPane(socket: socket, session: $0[1], window: $0[2], pane: $0[3]) }
+    }
+
+    static func parse(clients: String) -> [(pid: Int32, session: String)] {
+        clients.split(whereSeparator: \.isNewline).compactMap { line in
+            let fields = line.split(separator: " ")
+            return fields.count == 2 ? Int32(fields[0]).map { ($0, String(fields[1])) } : nil
         }
-        guard let row = rows(panes).first(where: { $0.count == 4 && $0[0] == terminal }) else { return nil }
-        let client = rows(clients).first { $0.count == 3 && $0[2] == row[1] }
-        return TmuxPane(socket: socket, session: row[1], window: row[2], pane: row[3],
-                        clientTerminal: client?[0], clientPID: client.flatMap { Int32($0[1]) })
     }
 
     /// Makes this the pane the session shows. Whoever is attached sees it change.
@@ -94,9 +99,9 @@ package struct TmuxPane: Sendable, Equatable {
         _ = Self.run(socket + ["select-pane", "-t", pane])
     }
 
-    /// The shell line that shows this session in a terminal.
-    package var attach: String {
-        (["tmux"] + socket + ["attach-session", "-t", "=" + session]).map(Shell.quote).joined(separator: " ")
+    /// The shell line that shows a session in a terminal, or the server's most recent one.
+    package static func attach(socket: [String], session: String? = nil) -> String {
+        (["tmux"] + socket + ["attach-session"] + (session.map { ["-t", $0] } ?? [])).map(Shell.quote).joined(separator: " ")
     }
 
     private static func run(_ arguments: [String]) -> String? {

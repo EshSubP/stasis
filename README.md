@@ -82,11 +82,11 @@ Rested sessions appear under Shadows, and Wake resumes one in a terminal tab. Th
 
 The window draws on the blurred desktop and follows the system's light or dark setting. View > Appearance overrides it.
 
-Click a line inside a project to go to it. Stasis walks up from the process to what hosts it and brings that to the front:
+Click a line inside a project to go to it. Stasis walks up from the process to what hosts it and brings that to the front. This is best effort: it shows the exact place where it can tell, and otherwise the nearest thing.
 
-- **Ghostty:** the exact tab or split. A Claude Code tab is found by its conversation title. Otherwise Ghostty does not say which terminal device a tab holds, so Stasis writes a one-off title to the process's own terminal device, finds the tab by it, and writes the old title back. The first use asks for permission to control Ghostty.
+- **Ghostty:** the exact tab or split. A Claude Code tab is found by its conversation title. Otherwise Ghostty does not say which terminal device a tab holds, so Stasis writes a one-off title to the process's own terminal device, finds the tab by it, and writes the old title back. The first use asks for permission to control Ghostty. Without it, Ghostty just comes forward.
 - **Terminal:** the exact tab, by its terminal device.
-- **tmux:** the pane is selected in its session. If a terminal is showing that session, its tab comes forward. If none is, a new tab attaches to it.
+- **tmux:** if a terminal is showing the process's tmux session, its pane is selected and that tab comes forward. If a terminal is showing another session of the same tmux server, that tab comes forward as it is. If nothing is showing that tmux, a new tab attaches to the session.
 - **Anything else,** such as an editor's built-in terminal: the app comes forward, without picking a window.
 
 ## System Overview

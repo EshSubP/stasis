@@ -18,31 +18,37 @@ func appleScript(_ script: String, _ arguments: [String] = []) async -> (output:
     }.value
 }
 
-/// Brings the place a process runs in to the front: its exact terminal tab, or its app.
+/// Brings the place a process runs in to the front: its exact terminal tab where that can be told, or else the nearest thing.
 enum Jump {
-    /// Nil on success, or what went wrong. `titles` are what its tab may be called, such as a conversation title.
+    /// Nil when something was shown. `titles` are what its tab may be called, such as a conversation title.
     static func go(to pid: Int32, titles: [String] = [], terminal: TerminalApp) async -> String? {
         var place = Whereabouts.find(pid)
         var titles = titles
         if let socket = place.tmux {
-            guard let device = place.terminal, let pane = TmuxPane.find(socket: socket, terminal: device) else {
-                return "It runs inside tmux, but tmux did not say in which pane."
+            let pane = place.terminal.flatMap { TmuxPane.find(socket: socket, terminal: $0) }
+            let clients = TmuxPane.clients(socket: socket)
+            if let pane, let watching = clients.first(where: { $0.session == pane.session }) {
+                pane.select()
+                place = Whereabouts.find(watching.pid)
+            } else if let other = clients.first {
+                // Its session is not on screen, but this tmux is. That tab comes forward as it is.
+                place = Whereabouts.find(other.pid)
+            } else {
+                // Nothing shows this tmux, so a new tab attaches to its session, or to the latest one.
+                pane?.select()
+                return await terminal.open(directory: NSHomeDirectory(), line: TmuxPane.attach(socket: socket, session: pane?.session))
             }
-            pane.select()
-            // With no terminal showing that tmux session, a new tab attaches to it.
-            guard let client = pane.clientPID else { return await terminal.open(directory: NSHomeDirectory(), line: pane.attach) }
-            place = Whereabouts.find(client)
             titles = []
         }
         guard let app = place.app, let bundle = place.bundle else { return "It is not running in a terminal tab or an app window." }
         if let device = place.terminal {
             switch Bundle(path: bundle)?.bundleIdentifier {
-            case "com.mitchellh.ghostty": return await ghostty(device, titles)
-            case "com.apple.Terminal": return await appleTerminal(device)
+            case "com.mitchellh.ghostty": if await ghostty(device, titles) { return nil }
+            case "com.apple.Terminal": if await appleTerminal(device) { return nil }
             default: break
             }
         }
-        // Other apps do not say which window holds it, so the app comes forward as it is.
+        // The tab could not be told, or the app does not say which window holds it. The app comes forward as it is.
         let shown = await MainActor.run { NSRunningApplication(processIdentifier: app)?.activate() ?? false }
         return shown ? nil : "\(URL(fileURLWithPath: bundle).deletingPathExtension().lastPathComponent) could not be brought forward."
     }
@@ -65,8 +71,9 @@ enum Jump {
         return Dictionary(zip(ids.map(String.init), names.map(String.init))) { first, _ in first }
     }
 
-    private static func ghostty(_ device: String, _ titles: [String]) async -> String? {
-        guard let before = await ghosttyTitles() else { return "Ghostty did not list its tabs. Allow Stasis to control Ghostty in System Settings, Privacy & Security, Automation." }
+    /// False when the tab could not be found, such as when Stasis may not control Ghostty.
+    private static func ghostty(_ device: String, _ titles: [String]) async -> Bool {
+        guard let before = await ghosttyTitles() else { return false }
         // Claude Code titles its tab with a status mark and the conversation title.
         let named = before.filter { _, name in
             let parts = name.split(separator: " ", maxSplits: 1)
@@ -78,7 +85,7 @@ enum Jump {
             // Ghostty does not say which device a tab holds. So the tab is given a one-off title
             // through its device, found by that title, and given its own title back.
             let marker = "stasis-" + UUID().uuidString
-            guard write("\u{1B}]2;\(marker)\u{07}", to: device) else { return "Its terminal could not be reached." }
+            guard write("\u{1B}]2;\(marker)\u{07}", to: device) else { return false }
             for _ in 0..<8 where target == nil {
                 try? await Task.sleep(for: .milliseconds(120))
                 target = await ghosttyTitles()?.first { $0.value == marker }?.key
@@ -86,7 +93,7 @@ enum Jump {
             let old = target.flatMap { before[$0] } ?? ""
             _ = write("\u{1B}]2;\(String(old.unicodeScalars.filter { !CharacterSet.controlCharacters.contains($0) }))\u{07}", to: device)
         }
-        guard let target else { return "Ghostty did not show which tab it is in." }
+        guard let target else { return false }
         return await appleScript("""
             on run argv
                 tell application "Ghostty"
@@ -94,10 +101,10 @@ enum Jump {
                     activate
                 end tell
             end run
-            """, [target]).problem
+            """, [target]).problem == nil
     }
 
-    private static func appleTerminal(_ device: String) async -> String? {
+    private static func appleTerminal(_ device: String) async -> Bool {
         let (found, problem) = await appleScript("""
             on run argv
                 tell application "Terminal"
@@ -115,7 +122,7 @@ enum Jump {
                 return ""
             end run
             """, [device])
-        return problem ?? (found == "found" ? nil : "Terminal has no tab for it.")
+        return problem == nil && found == "found"
     }
 
     /// Writes to a terminal of the user's own, without taking it over or waiting on it.
