@@ -153,9 +153,11 @@ package struct TabMemory: Sendable {
     }
 
     /// The footprint of the renderers that serve this window's tabs and no other window's.
-    package func bytes(in window: Window) -> UInt64 {
-        groups.filter { $0.window == window.id }.reduce(0) { $0 + $1.bytes }
-    }
+    /// Read from a table made once in `init`. Asking each group for its window cost a set per group per window.
+    package func bytes(in window: Window) -> UInt64 { windowBytes[window.id] ?? 0 }
+
+    /// The footprint each window holds alone, by `Window.id`.
+    private let windowBytes: [Int: UInt64]
 
     /// Renderers serving at least one reported tab, largest first.
     package let rows: [Row]
@@ -240,6 +242,9 @@ package struct TabMemory: Sendable {
         }
         groups = rows.filter { !hosted.contains($0.id) }.map { Group(row: $0, frames: guests[$0.id] ?? []) }
             .sorted { $0.bytes == $1.bytes ? $0.id.pid < $1.id.pid : $0.bytes > $1.bytes }
+        windowBytes = groups.reduce(into: [:]) { totals, group in
+            if let window = group.window { totals[window, default: 0] += group.bytes }
+        }
         extensions = browser.children.filter { $0.chromeRole == .extensions }.sorted(by: largest)
         let renderers = (rows.map(\.node) + unnamed + extensions).reduce(UInt64(0)) { $0 + $1.bytes }
         support = browser.bytes > renderers ? browser.bytes - renderers : 0

@@ -150,3 +150,29 @@ private func renderer(_ pid: Int32, _ bytes: UInt64, client: Int32?, role: Chrom
     #expect(memory.rows[2].detail == "in Doc two")
     #expect(!TabMemory(browser: browser, reports: []).connected)
 }
+
+@Test func windowBytesCountOnlyRenderersThatServeOneWindow() throws {
+    let browser = ProcessNode(id: ProcessID(1, 1), name: "Google Chrome", bytes: 2_000, cpu: nil, activity: "", children: [
+        renderer(10, 300, client: 1), renderer(11, 70, client: 2), renderer(12, 20, client: 3),
+        renderer(13, 200, client: 4), renderer(14, 500, client: 5), renderer(15, 9, client: 6)
+    ])
+    let tabs = [
+        // Window 7: a page with a frame renderer of its own, and a second page.
+        tab(1, "Own", window: 7, [process(1), process(3, "frame")]),
+        tab(2, "Second", window: 7, [process(2)]),
+        // Window 8: one page.
+        tab(3, "Alone", window: 8, [process(4)]),
+        // A renderer that serves pages in windows 8 and 9 belongs to neither.
+        tab(4, "Shared A", window: 8, [process(5)]),
+        tab(5, "Shared B", window: 9, [process(5)]),
+        // Window 10: only unloaded tabs.
+        tab(6, "Asleep", window: 10, discarded: true)
+    ]
+    let memory = TabMemory(browser: browser, reports: [try report("a", tabs)])
+    #expect(memory.windows.map(\.chromeID) == [7, 8, 9, 10])
+    #expect(memory.windows.map { memory.bytes(in: $0) } == [390, 200, 0, 0])
+    // The same answer the groups give when asked one by one.
+    for window in memory.windows {
+        #expect(memory.bytes(in: window) == memory.groups.filter { $0.window == window.id }.reduce(0) { $0 + $1.bytes })
+    }
+}
