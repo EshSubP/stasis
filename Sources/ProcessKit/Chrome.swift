@@ -96,7 +96,8 @@ struct ChromeIdentity: Equatable {
 
 extension Reading {
     var chromeHelper: Bool {
-        (path.contains("/Google Chrome.app/Contents/") || path.contains("/Google Chrome.app.bundle/Contents/")) &&
+        if let traits { return traits.chromeHelper }
+        return (path.contains("/Google Chrome.app/Contents/") || path.contains("/Google Chrome.app.bundle/Contents/")) &&
             (path as NSString).lastPathComponent.hasPrefix("Google Chrome Helper")
     }
 }

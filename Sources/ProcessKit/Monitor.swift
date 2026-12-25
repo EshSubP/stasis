@@ -34,6 +34,8 @@ package actor Monitor {
     /// What each row hangs from, kept while its parent stays the same. Something left on its own is read again
     /// after a minute, because the session that started it can end.
     private var origins: [ProcessID: (parent: Int32, read: Int64, origin: Origin?)] = [:]
+    /// What each process is, from its name and path, kept while it runs the same program.
+    private var traits: [ProcessID: Traits] = [:]
 
     private func placed(_ projects: [Project], at now: Int64) -> [Project] {
         var next: [ProcessID: (parent: Int32, read: Int64, origin: Origin?)] = [:]
@@ -90,6 +92,8 @@ package actor Monitor {
         var next: [ProcessID: Counter] = [:]
         var nextRoles: [ProcessID: ChromeIdentity] = [:]
         var nextStarters: [ProcessID: UUID?] = [:]
+        var nextTraits: [ProcessID: Traits] = [:]
+        nextTraits.reserveCapacity(traits.count)
         var records: [Int32: Reading] = [:]
         var pids = [pid_t](repeating: 0, count: max(512, Int(st_user_pids(nil, 0)) + 128))
         let count = pids.withUnsafeMutableBufferPointer { st_user_pids($0.baseAddress, Int32($0.count)) }
@@ -108,6 +112,9 @@ package actor Monitor {
                                   cpu: current.percent(since: counters[id]), stopped: info.stopped)
             reading.startSeconds = info.start_seconds
             if info.measured { reading.compressed = info.compressed }
+            let known = Traits.reuse(traits[id], for: reading)
+            reading.traits = known
+            nextTraits[id] = known
             if reading.chromeHelper {
                 let fallback: ChromeRole = path.contains("Renderer") ? .renderer : .other
                 let identity = roles[id] ?? ChromeRole.read(pid, fallback: fallback)
@@ -116,7 +123,7 @@ package actor Monitor {
                 reading.chromeService = identity.service
                 nextRoles[id] = identity
             }
-            if (!path.contains(".app/") && !path.isChromeBrowser) || reading.isTool {
+            if (!known.inApp && !known.chromeBrowser) || known.tool {
                 reading.project = locator.project(at: directory, session: reading.isAgent)
             }
             // Something left on its own in a folder that says nothing, such as a scratchpad, belongs where the
@@ -132,6 +139,7 @@ package actor Monitor {
             records[pid] = reading
         }
         roles = nextRoles
+        traits = nextTraits
         starters = nextStarters
         counters = next
         let used = st_used_memory()
@@ -146,12 +154,13 @@ package actor Monitor {
         let forest = ProcessForest(records: records)
         let now = Int64(Date.now.timeIntervalSince1970)
         let due = recordHistory && (lastRecord.map { now < $0 || now - $0 >= 15 } ?? true)
-        let projects = forest.projects()
+        let owners = forest.groups()
+        let projects = forest.projects(owners)
         var snapshot = Snapshot(projects: origins ? placed(projects, at: now) : projects,
                         pressure: Pressure(rawValue: st_pressure()) ?? .unknown,
                         used: used > 0 ? used : nil, total: ProcessInfo.processInfo.physicalMemory,
                         sessions: (includeAgents || due) ? AgentIndex.discover(records, home: NSHomeDirectory()) : [],
-                        systemCPU: utilization, swapUsed: swapUsed, resources: forest.breakdown(), compressor: compressor)
+                        systemCPU: utilization, swapUsed: swapUsed, resources: forest.breakdown(owners.owners), compressor: compressor)
         if due {
             var bytes: UInt64 = 0
             let traffic = st_swap_traffic(&bytes) ? bytes : nil

@@ -80,10 +80,16 @@ extension Reading {
         "/Vivaldi.app/", "/Opera.app/", "/Zen.app/"
     ]
 
-    var resourceRole: ResourceCategory? {
+    var resourceRole: ResourceCategory? { traits.map(\.role) ?? computedResourceRole }
+
+    var computedResourceRole: ResourceCategory? {
+        resourceRole(agent: computedAgent, tool: computedTool)
+    }
+
+    func resourceRole(agent: Bool, tool: Bool) -> ResourceCategory? {
         if path.contains(".app"), Self.browserBundles.contains(where: path.contains) { return .browsers }
-        if isAgent { return .agents }
-        if isTool { return .development }
+        if agent { return .agents }
+        if tool { return .development }
         if path.contains(".app/") || path.contains(".app.bundle/") { return .applications }
         return nil
     }
@@ -93,10 +99,10 @@ extension ProcessForest {
     /// Each category counts what its screen lists, so a figure here matches the list it opens. Applications and
     /// Browsers together are the Applications group, Other is Other processes, and AI agents and Development
     /// split the projects and Dev tools by what kind of software a process is or descends from.
-    func breakdown() -> [ResourceUsage] {
+    func breakdown(_ known: [Int32: Group]? = nil) -> [ResourceUsage] {
         // Use individual footprints, never the child-inclusive process rows.
         let roles = records.compactMapValues(\.resourceRole)
-        let owners = groups().owners
+        let owners = known ?? groups().owners
         var totals = [ResourceCategory: ResourceUsage]()
         for reading in records.values {
             var current = reading
