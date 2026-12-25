@@ -43,7 +43,8 @@ struct Reading: Sendable {
     let id: ProcessID
     let parent: Int32
     let name: String
-    var path = ""
+    /// Changing it drops `traits`, which were read from the old path.
+    var path = "" { didSet { traits = nil } }
     var directory = ""
     var bytes: UInt64 = 0
     /// The part of `bytes` that macOS has compressed. Nil when it could not be read.
@@ -56,8 +57,26 @@ struct Reading: Sendable {
     var chromeClient: Int32?
     var chromeService: String?
     var startSeconds: UInt64 = 0
+    /// Everything read from the name and path, worked out once per process. Nil means work it out on demand.
+    var traits: Traits?
 
-    var isAgent: Bool {
+    var isAgent: Bool { traits?.agent ?? computedAgent }
+    var isDatabase: Bool { traits?.database ?? computedDatabase }
+    var isTool: Bool { traits?.tool ?? computedTool }
+    var inApp: Bool { traits?.inApp ?? path.contains(".app/") }
+    var appBundle: String? { traits.map(\.bundle) ?? path.appBundle }
+
+    static let toolNames: Set<String> = ["node", "npm", "pnpm", "yarn", "bun", "deno", "tsserver", "tsc", "ruby",
+                                         "go", "java", "php", "cargo", "swift", "docker", "uv", "vite", "rustc"]
+
+    func withTraits() -> Reading {
+        guard traits == nil else { return self }
+        var copy = self
+        copy.traits = Traits(self)
+        return copy
+    }
+
+    var computedAgent: Bool {
         let key = name.lowercased()
         return ["claude", "claude-code", "codex", "codex-cli", "gemini", "opencode", "aider", "cursor-agent"].contains(key)
             || key.hasPrefix("codex ") || key.hasPrefix("claude ")
@@ -65,15 +84,16 @@ struct Reading: Sendable {
             || path.contains("/Claude.app/") || path.contains("/Codex Dev.app/")
     }
 
-    var isDatabase: Bool {
+    var computedDatabase: Bool {
         ["postgres", "postmaster", "redis-server", "mysqld", "mongod", "mariadbd"].contains(name.lowercased())
     }
 
-    var isTool: Bool {
+    var computedTool: Bool { computedAgent || computedDatabase || namedTool }
+
+    /// A developer tool by name alone, leaving agents and databases aside.
+    var namedTool: Bool {
         let key = name.lowercased()
-        return isAgent || isDatabase || key.hasPrefix("python") || key.hasPrefix("next-server")
-            || ["node", "npm", "pnpm", "yarn", "bun", "deno", "tsserver", "tsc", "ruby",
-                "go", "java", "php", "cargo", "swift", "docker", "uv", "vite", "rustc"].contains(key)
+        return key.hasPrefix("python") || key.hasPrefix("next-server") || Reading.toolNames.contains(key)
     }
 
     var title: String {
@@ -94,8 +114,50 @@ struct Reading: Sendable {
     }
 }
 
+/// What a process is, from its name and path alone. These never change while the process runs the same program.
+struct Traits: Sendable {
+    let name: String
+    let path: String
+    let agent, database, tool, inApp, chromeBrowser, chromeHelper: Bool
+    let bundle: String?
+    let role: ResourceCategory?
+
+    init(_ reading: Reading) {
+        var plain = reading
+        plain.traits = nil
+        name = plain.name
+        path = plain.path
+        agent = plain.computedAgent
+        database = plain.computedDatabase
+        tool = agent || database || plain.namedTool
+        bundle = path.appBundle
+        // These need ".app/" or ".app.bundle/" in the path, which appBundle has already looked for.
+        inApp = bundle != nil && path.contains(".app/")
+        chromeHelper = bundle != nil && plain.chromeHelper
+        chromeBrowser = path.isChromeBrowser
+        role = plain.resourceRole(agent: agent, tool: tool)
+    }
+
+    func fits(_ name: String, _ path: String) -> Bool { self.name == name && self.path == path }
+
+    /// The traits kept from an earlier sample, unless the process has since run another program under the same
+    /// pid and start time, as `exec` does.
+    static func reuse(_ kept: Traits?, for reading: Reading) -> Traits {
+        if let kept, kept.fits(reading.name, reading.path) { return kept }
+        return Traits(reading)
+    }
+}
+
 struct ProcessForest {
     let records: [Int32: Reading]
+
+    /// Readings that come without traits, as from tests and other callers, get them here.
+    init(records: [Int32: Reading]) {
+        self.records = records.values.allSatisfy { $0.traits != nil } ? records : records.mapValues { $0.withTraits() }
+    }
+
+    /// Keeps the readings as they come, so each check is worked out on every call. Tests compare against it.
+    init(uncached records: [Int32: Reading]) { self.records = records }
 
     private func ancestry(of reading: Reading) -> [Reading] {
         var chain = [reading]
@@ -107,11 +169,13 @@ struct ProcessForest {
         return chain
     }
 
+    typealias Owners = (owners: [Int32: Group], protected: Set<Int32>)
+
     /// The group each process is listed under, and the processes with an agent above them.
-    func groups() -> (owners: [Int32: Group], protected: Set<Int32>) {
+    func groups() -> Owners {
         var owners = [Int32: Group]()
         var protected = Set<Int32>()
-        let bundles = records.compactMapValues(\.path.appBundle)
+        let bundles = records.compactMapValues(\.appBundle)
         // An app's helpers, and the tools it starts itself, go where the app goes: only the topmost process
         // of a bundle says what it is. A shell in between ends that, as in a terminal.
         func tooling(_ chain: [Reading]) -> Bool {
@@ -137,7 +201,7 @@ struct ProcessForest {
                 group = project
             } else if tooling(chain) {
                 group = .tools
-            } else if chain.contains(where: { $0.path.contains(".app/") || $0.path.isChromeBrowser }) {
+            } else if chain.contains(where: { $0.inApp || ($0.traits?.chromeBrowser ?? $0.path.isChromeBrowser) }) {
                 group = .apps
             } else {
                 group = .other
@@ -147,8 +211,8 @@ struct ProcessForest {
         return (owners, protected)
     }
 
-    func projects() -> [Project] {
-        let (owners, protected) = groups()
+    func projects(_ known: Owners? = nil) -> [Project] {
+        let (owners, protected) = known ?? groups()
         var children = [Int32: [Reading]]()
         var roots = [Group: [Reading]]()
         for reading in records.values {
