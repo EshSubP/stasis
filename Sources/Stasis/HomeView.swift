@@ -304,7 +304,8 @@ struct HomeView: View {
                 Spacer()
                 if let trailing { Text(trailing).foregroundStyle(.secondary).monospacedDigit() }
             }.padding(.horizontal, 4)
-            content()
+            // Lazy, so a sample builds and lays out only the rows in view, not every project on a big account.
+            LazyVStack(alignment: .leading, spacing: 8) { content() }
         }
     }
 
@@ -525,7 +526,7 @@ struct HomeView: View {
                     HStack(spacing: 12) {
                         Image(systemName: "chevron.right").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
                             .rotationEffect(.degrees(isOpen ? 90 : 0)).frame(width: 12)
-                        Image(nsImage: entry.running?.icon ?? AppIcons.icon(app.id)).resizable().interpolation(.high)
+                        Image(nsImage: AppIcons.icon(of: entry)).resizable().interpolation(.high)
                             .frame(width: 36, height: 36).accessibilityHidden(true)
                         VStack(alignment: .leading, spacing: 2) {
                             Text(entry.title).font(.system(size: 15, weight: .semibold))

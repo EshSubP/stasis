@@ -526,7 +526,7 @@ struct ShelfView: View {
         let windows = Set(reports.flatMap(\.tabs).map(\.window)).subtracting(reports.flatMap { $0.resting ?? [] }.map(\.window)).count
         // "Google Chrome" does not fit under a tile.
         return ShelfTile(caption: entry.title.replacingOccurrences(of: "Google ", with: "")) { peek = peek == id ? nil : id } icon: {
-            Image(nsImage: entry.running?.icon ?? AppIcons.icon(entry.id)).resizable().interpolation(.high).frame(width: 38, height: 38)
+            Image(nsImage: AppIcons.icon(of: entry)).resizable().interpolation(.high).frame(width: 38, height: 38)
                 .overlay(alignment: .topTrailing) { if windows > 1 { badge("\(windows)", .gray) } }
         }
         .help(windows > 0 ? "\(entry.title): \(windows == 1 ? "1 window" : "\(windows) windows"), \(memoryLabel(entry.app.bytes)). Each has a tile beside this one. Click for the whole list, with what each holds."
@@ -562,7 +562,7 @@ struct ShelfView: View {
         return ShelfTile(caption: spot.title, dim: !spot.reachable) {
             if spot.quiet != nil { peek = peek == spot.id ? nil : spot.id } else { go(spot) }
         } icon: {
-            WindowIcon(page: feed.icon(spot.window.front?.icon), app: spot.entry.running?.icon ?? AppIcons.icon(spot.entry.id))
+            WindowIcon(page: feed.icon(spot.window.front?.icon), app: AppIcons.icon(of: spot.entry))
                 .opacity(spot.reachable ? 1 : 0.55)
                 .overlay(alignment: .topTrailing) {
                     if spot.quiet != nil { moon } else if spot.window.tabs.count > 1 { badge("\(spot.window.tabs.count)", .gray) }
@@ -625,7 +625,7 @@ struct ShelfView: View {
         let id = Live.app(entry).id
         let unused = model.reclaimer.unused(entry.running?.processIdentifier, at: model.updated)
         return ShelfTile(caption: entry.title) { peek = peek == id ? nil : id } icon: {
-            Image(nsImage: entry.running?.icon ?? AppIcons.icon(entry.id)).resizable().interpolation(.high).frame(width: 38, height: 38)
+            Image(nsImage: AppIcons.icon(of: entry)).resizable().interpolation(.high).frame(width: 38, height: 38)
                 .overlay(alignment: .topTrailing) { moon }
         }
         .help("\(entry.title) has not been used for \(ago(unused)). Resting it frees up to \(memoryLabel(entry.app.bytes)).")
@@ -920,7 +920,7 @@ private struct BrowserPeek: View {
                        detail: memory.connected ? (windows.count == 1 ? "1 window" : "\(windows.count) windows") + ", "
                            + (tabs == 1 ? "1 tab" : "\(tabs) tabs") : "Its windows are not listed yet",
                        bytes: entry.app.bytes) {
-                Image(nsImage: entry.running?.icon ?? AppIcons.icon(entry.id)).resizable().interpolation(.high)
+                Image(nsImage: AppIcons.icon(of: entry)).resizable().interpolation(.high)
             }
             Divider()
             if !memory.connected {
@@ -1114,7 +1114,7 @@ private struct WindowPeek: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             PeekHeader(title: spot.title, detail: spot.summary + (spot.quiet.map { " · not looked at for " + ago($0) } ?? ""), bytes: spot.bytes) {
-                WindowIcon(page: picture, app: spot.entry.running?.icon ?? AppIcons.icon(spot.entry.id), size: 32)
+                WindowIcon(page: picture, app: AppIcons.icon(of: spot.entry), size: 32)
             }
             HStack {
                 Spacer()
@@ -1139,7 +1139,7 @@ private struct AppPeek: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             PeekHeader(title: entry.title, detail: "Not used for \(ago(unused))", bytes: entry.app.bytes) {
-                Image(nsImage: entry.running?.icon ?? AppIcons.icon(entry.id)).resizable().interpolation(.high)
+                Image(nsImage: AppIcons.icon(of: entry)).resizable().interpolation(.high)
             }
             HStack {
                 Spacer()

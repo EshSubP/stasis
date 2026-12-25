@@ -213,7 +213,7 @@ struct ApplicationsView: View {
                     Image(systemName: shown ? "chevron.down" : "chevron.right")
                         .font(.caption.bold()).frame(width: 16, height: 24).contentShape(Rectangle())
                 }.buttonStyle(.plain).accessibilityLabel(shown ? "Collapse \(entry.title)" : "Expand \(entry.title)")
-                Image(nsImage: entry.running?.icon ?? AppIcons.icon(app.id)).resizable().interpolation(.high)
+                Image(nsImage: AppIcons.icon(of: entry)).resizable().interpolation(.high)
                     .frame(width: 26, height: 26).accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(entry.title).fontWeight(.medium).lineLimit(1).truncationMode(.tail)
