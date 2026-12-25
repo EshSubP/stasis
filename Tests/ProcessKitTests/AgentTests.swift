@@ -1,5 +1,6 @@
 import Testing
 import Foundation
+import MacProbe
 @testable import ProcessKit
 
 @Test func dedicatedAndSharedAccounting() {
@@ -70,4 +71,101 @@ import Foundation
         return index.sessions([20: worker]).sorted(by: AgentSession.displayOrder).map(\.id)
     }
     #expect(order(first) == order(second))
+}
+
+@Test func probeMemoAsksEachProcessOnce() {
+    var asked = [ProcessID]()
+    let memo = ProbeMemo { record in
+        asked.append(record.id)
+        return ProbeMemo.Probed(candidate: .claude, launch: AgentLaunch(kind: .claude), folder: "/data/\(record.id.start)")
+    }
+    var claude = Reading(id: .init(42, 100), parent: 1, name: "claude", path: "/bin/claude")
+    let other = Reading(id: .init(43, 100), parent: 1, name: "zsh", path: "/bin/zsh")
+    _ = memo.update([42: claude, 43: other])
+    _ = memo.update([42: claude, 43: other])
+    #expect(asked.count == 2)
+    #expect(memo.update([42: claude])[claude.id]?.folder == "/data/100")
+    // The process exited: its entry goes.
+    #expect(memo.count == 1)
+    // The PID now belongs to a new process, which must not be served the old answer.
+    claude = Reading(id: .init(42, 200), parent: 1, name: "claude", path: "/bin/claude")
+    #expect(memo.update([42: claude])[claude.id]?.folder == "/data/200")
+    #expect(asked.suffix(1) == [claude.id])
+    // The same process exec'd another program.
+    claude.path = "/usr/local/bin/claude"
+    _ = memo.update([42: claude])
+    #expect(asked.count == 4)
+    #expect(memo.count == 1)
+}
+
+@Test func probeMemoRetriesAnUnreadableLaunch() {
+    var asked = 0
+    let memo = ProbeMemo { _ in asked += 1; return nil }
+    let record = Reading(id: .init(42, 100), parent: 1, name: "claude", path: "/bin/claude")
+    #expect(memo.update([42: record]).isEmpty)
+    #expect(memo.update([42: record]).isEmpty)
+    #expect(asked == 2)
+}
+
+@Test func registrationIsReadAgainWhenRewritten() throws {
+    let base = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: base, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: base) }
+    let file = base.appendingPathComponent("42.json")
+    let registrations = Registrations()
+    var decodes = 0
+    func read() -> String? {
+        registrations.read(file.path) { data in
+            decodes += 1
+            return try? JSONDecoder().decode(AgentProbe.ClaudeMetadata.self, from: data)
+        }?.status
+    }
+    func write(_ status: String, modified: Date) throws {
+        let json = """
+        {"pid":42,"sessionId":"\(UUID().uuidString)","cwd":"/example","procStart":"Thu Jan  1 00:00:10 1970","status":"\(status)"}
+        """
+        try Data(json.utf8).write(to: file)
+        try FileManager.default.setAttributes([.modificationDate: modified], ofItemAtPath: file.path)
+    }
+    try write("busy", modified: Date(timeIntervalSince1970: 1_000))
+    #expect(read() == "busy")
+    #expect(read() == "busy")
+    #expect(decodes == 1)
+    // Same size, new time.
+    try write("idle", modified: Date(timeIntervalSince1970: 2_000))
+    #expect(read() == "idle")
+    #expect(decodes == 2)
+    // New size, same time.
+    try write("waiting", modified: Date(timeIntervalSince1970: 2_000))
+    #expect(read() == "waiting")
+    #expect(decodes == 3)
+    try FileManager.default.removeItem(at: file)
+    #expect(read() == nil)
+}
+
+@Test func traceFindsALiveSessionByItsFile() throws {
+    let base = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    let folder = base.appendingPathComponent("sessions")
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: base) }
+    var info = STProcess()
+    #expect(st_read_process(getpid(), &info))
+    let formatter = DateFormatter()
+    formatter.locale = Locale(identifier: "en_US_POSIX")
+    formatter.timeZone = TimeZone(secondsFromGMT: 0)
+    formatter.dateFormat = "EEE MMM d HH:mm:ss yyyy"
+    func write(_ pid: Int32, _ id: UUID, start: UInt64) throws {
+        let json = """
+        {"pid":\(pid),"sessionId":"\(id.uuidString)","cwd":"/example/\(pid)","name":"title \(pid)",\
+        "procStart":"\(formatter.string(from: Date(timeIntervalSince1970: TimeInterval(start))))"}
+        """
+        try Data(json.utf8).write(to: folder.appendingPathComponent("\(pid).json"))
+    }
+    let id = UUID()
+    try write(getpid(), id, start: info.start_seconds)
+    #expect(AgentProbe.trace(id, home: "/nonexistent", folder: base.path)?.pid == getpid())
+    // The file was left by an earlier process with this PID.
+    try write(getpid(), id, start: info.start_seconds - 3600)
+    #expect(AgentProbe.trace(id, home: "/nonexistent", folder: base.path) == nil)
+    #expect(AgentProbe.trace(UUID(), home: "/nonexistent", folder: base.path) == nil)
 }

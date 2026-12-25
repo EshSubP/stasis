@@ -71,15 +71,16 @@ struct AgentIndex {
         var servers = Set<ProcessID>()
         var infrastructure = Set<ProcessID>()
         var threads = [UUID: [Key]]()
+        let probed = ProbeMemo.shared.update(records)
         for record in records.values {
-            guard let candidate = record.agentCandidate,
-                  let launch = AgentProbe.launch(record, candidate: candidate) else { continue }
+            guard let known = probed[record.id], let candidate = known.candidate,
+                  let launch = known.launch else { continue }
             var directory = record.directory
             var id = launch.session
             var state: ClaudeState?
             switch launch.kind {
             case .claude:
-                let folder = AgentProbe.claudeFolder(record.id.pid)
+                let folder = known.folder
                 if let info = AgentProbe.claude(record.id.pid, start: record.startSeconds, home: home, folder: folder) {
                     id = info.sessionId
                     directory = info.cwd
@@ -136,5 +137,64 @@ struct AgentIndex {
             }
         }
         return index.sessions(records).filter { $0.workerOnly || !$0.members.isEmpty }
+    }
+}
+
+/// What stays fixed while a process lives: whether it is an agent, how it was launched, and the data folder
+/// its environment names. Asked once per process instead of on every sample, which reads its arguments and
+/// environment from the kernel each time. Kept only for the processes of the latest sample.
+final class ProbeMemo: @unchecked Sendable {
+    static let shared = ProbeMemo()
+    struct Probed {
+        var candidate: AgentKind?
+        var launch: AgentLaunch?
+        var folder: String?
+    }
+    private var memo: [ProcessID: (path: String, probed: Probed)] = [:]
+    private let lock = NSLock()
+    private let inspect: (Reading) -> Probed?
+
+    /// `inspect` reads a process the first time it is seen.
+    init(inspect: @escaping (Reading) -> Probed? = ProbeMemo.read) {
+        self.inspect = inspect
+    }
+
+    static func read(_ record: Reading) -> Probed? {
+        var probed = Probed(candidate: record.agentCandidate)
+        guard let candidate = probed.candidate else { return probed }
+        // A launch that cannot be read yet is asked again next time.
+        guard let launch = AgentProbe.launch(record, candidate: candidate) else { return nil }
+        probed.launch = launch
+        if launch.kind == .claude { probed.folder = AgentProbe.claudeFolder(record.id.pid) }
+        return probed
+    }
+
+    /// The probe for every process in `records`. A process that exec'd another program is asked again,
+    /// and so is a reused PID, whose start time differs.
+    func update(_ records: [Int32: Reading]) -> [ProcessID: Probed] {
+        lock.lock()
+        defer { lock.unlock() }
+        var next: [ProcessID: (path: String, probed: Probed)] = [:]
+        next.reserveCapacity(records.count)
+        var result: [ProcessID: Probed] = [:]
+        result.reserveCapacity(records.count)
+        for record in records.values {
+            let probed: Probed
+            if let old = memo[record.id], old.path == record.path {
+                probed = old.probed
+            } else if let fresh = inspect(record) {
+                probed = fresh
+            } else { continue }
+            next[record.id] = (record.path, probed)
+            result[record.id] = probed
+        }
+        memo = next
+        return result
+    }
+
+    var count: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return memo.count
     }
 }
