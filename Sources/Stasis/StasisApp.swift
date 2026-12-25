@@ -38,7 +38,7 @@ struct StasisApp: App {
     }
 }
 
-private struct MonitorWindow: View {
+struct MonitorWindow: View {
     let controller: CompanionController
     @Bindable var model: MonitorModel
     @Environment(\.openWindow) private var openWindow

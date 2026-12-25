@@ -173,4 +173,17 @@ final class Reclaimer {
         cache[path] = image
         return image
     }
+
+    private static var running = [String: NSImage]()
+
+    /// An app's icon: the open app's own, read once per bundle, since NSRunningApplication.icon makes a new image on every call
+    /// and a new image is drawn again from scratch. An app that is not open gets the icon of its file.
+    static func icon(of entry: AppEntry) -> NSImage {
+        guard let app = entry.running else { return icon(entry.id) }
+        let key = app.bundleURL?.path ?? app.executableURL?.path ?? "pid \(app.processIdentifier)"
+        if let found = running[key] { return found }
+        let image = app.icon ?? icon(entry.id)
+        running[key] = image
+        return image
+    }
 }

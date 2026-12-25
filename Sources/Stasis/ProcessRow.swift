@@ -1,11 +1,38 @@
 import SwiftUI
 import ProcessKit
+import ImageIO
 
-func resourceIcon(_ name: String, size: CGFloat) -> some View {
-    let url = Bundle.main.url(forResource: name, withExtension: "png")
-        ?? Bundle.module.url(forResource: name, withExtension: "png")
-    let image = url.flatMap { NSImage(contentsOf: $0) } ?? NSImage()
-    return Image(nsImage: image).resizable().scaledToFit().frame(width: size, height: size)
+@MainActor func resourceIcon(_ name: String, size: CGFloat) -> some View {
+    Image(nsImage: ResourceImages.image(name)).resizable().scaledToFit().frame(width: size, height: size)
+}
+
+/// Pictures from the app's resources, read once and kept small.
+/// A new NSImage on every pass made Core Animation decode the PNG again each sample: 4 MB and 7 ms for the 1024 px Stasis.png.
+@MainActor enum ResourceImages {
+    /// Enough for the largest use, 30 pt, on a 3x screen. Pictures already smaller stay as they are.
+    static let pixels = 128
+    private static var cache = [String: NSImage]()
+
+    static func image(_ name: String) -> NSImage {
+        if let found = cache[name] { return found }
+        let url = Bundle.main.url(forResource: name, withExtension: "png")
+            ?? Bundle.module.url(forResource: name, withExtension: "png")
+        let image = url.flatMap(small) ?? NSImage()
+        cache[name] = image
+        return image
+    }
+
+    private static func small(_ url: URL) -> NSImage? {
+        guard let source = CGImageSourceCreateWithURL(url as CFURL, nil),
+              let picture = CGImageSourceCreateThumbnailAtIndex(source, 0, [
+                  kCGImageSourceCreateThumbnailFromImageAlways: true,
+                  kCGImageSourceThumbnailMaxPixelSize: pixels,
+                  kCGImageSourceCreateThumbnailWithTransform: true,
+                  kCGImageSourceShouldCacheImmediately: true
+              ] as CFDictionary) else { return NSImage(contentsOf: url) }
+        // Sized in points at 2x, so it reads as a sharp picture wherever its natural size is used.
+        return NSImage(cgImage: picture, size: NSSize(width: CGFloat(picture.width) / 2, height: CGFloat(picture.height) / 2))
+    }
 }
 
 struct ProcessRow: View {

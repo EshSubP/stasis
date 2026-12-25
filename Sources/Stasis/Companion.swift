@@ -14,8 +14,10 @@ final class CompanionController: NSObject, NSApplicationDelegate, NSPopoverDeleg
     private var item: NSStatusItem?
     private let popover = NSPopover()
 
-    override init() {
-        model = MonitorModel()
+    override convenience init() { self.init(model: MonitorModel()) }
+
+    init(model: MonitorModel) {
+        self.model = model
         surfaces = Surfaces(model: model)
         super.init()
     }
@@ -96,7 +98,7 @@ final class CompanionController: NSObject, NSApplicationDelegate, NSPopoverDeleg
     }
 }
 
-private struct CompanionView: View {
+struct CompanionView: View {
     let model: MonitorModel
     let surfaces: Surfaces
     let close: () -> Void

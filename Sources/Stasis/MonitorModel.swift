@@ -203,23 +203,28 @@ final class MonitorModel {
             let next = await monitor.sample(includeAgents: !watching.isEmpty || mainVisible && sessionPanels.contains(panel),
                                             recordHistory: true, origins: mainVisible)
             sampling = false
-            snapshot = next
-            updated = .now
-            reclaimer.settle(next, at: updated)
-            freezer.settle(next.sessions, at: updated)
-            if !next.projects.contains(where: { $0.id == selection }) {
-                selection = next.projects.first?.id
-            }
-            if let used = next.used {
-                history = Array(history.suffix(59)) + [Double(used)]
-            }
-            if let cpu = next.systemCPU { cpuHistory = Array(cpuHistory.suffix(59)) + [cpu] }
-            if let swap = next.swapUsed { swapHistory = Array(swapHistory.suffix(59)) + [Double(swap)] }
+            apply(next)
             onSample?(next)
             pending = nil
             // Something on its way to rest or back is followed closely, so the shelf shows it land.
             let moving = !freezer.stopping.isEmpty || !freezer.opening.isEmpty || freezer.reading > 0
             schedule(after: mainVisible || !glancing.isEmpty || moving ? 2 : 15)
         }
+    }
+
+    /// What one sample does to the model. Separate so a test can feed it snapshots without sampling.
+    func apply(_ next: Snapshot) {
+        snapshot = next
+        updated = .now
+        reclaimer.settle(next, at: updated)
+        freezer.settle(next.sessions, at: updated)
+        if !next.projects.contains(where: { $0.id == selection }) {
+            selection = next.projects.first?.id
+        }
+        if let used = next.used {
+            history = Array(history.suffix(59)) + [Double(used)]
+        }
+        if let cpu = next.systemCPU { cpuHistory = Array(cpuHistory.suffix(59)) + [cpu] }
+        if let swap = next.swapUsed { swapHistory = Array(swapHistory.suffix(59)) + [Double(swap)] }
     }
 }

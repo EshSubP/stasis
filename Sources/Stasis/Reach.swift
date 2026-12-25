@@ -129,9 +129,9 @@ struct ReachIcon: View {
             Text(place.id.name.prefix(1).uppercased()).font(.system(size: size * 0.44, weight: .bold)).foregroundStyle(.white)
                 .frame(width: size, height: size).background(placeColor(place.id).gradient, in: RoundedRectangle(cornerRadius: size * 0.27))
         case .app(let entry):
-            Image(nsImage: entry.running?.icon ?? AppIcons.icon(entry.id)).resizable().interpolation(.high).frame(width: size, height: size)
+            Image(nsImage: AppIcons.icon(of: entry)).resizable().interpolation(.high).frame(width: size, height: size)
         case .window(let spot):
-            WindowIcon(page: feed.icon(spot.window.front?.icon), app: spot.entry.running?.icon ?? AppIcons.icon(spot.entry.id), size: size * 0.86)
+            WindowIcon(page: feed.icon(spot.window.front?.icon), app: AppIcons.icon(of: spot.entry), size: size * 0.86)
                 .frame(width: size, height: size)
         }
     }

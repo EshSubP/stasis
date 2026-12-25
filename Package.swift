@@ -14,6 +14,8 @@ let package = Package(
         .executableTarget(name: "StasisTabMap"),
         .executableTarget(name: "Stasis", dependencies: ["ProcessKit", "ChromeKit"],
                           resources: [.process("Resources")]),
+        // Renders the app's screens offscreen. Skipped unless RENDER_BENCH is set: see Tests/StasisUITests/RenderBench.swift.
+        .testTarget(name: "StasisUITests", dependencies: ["Stasis", "ProcessKit", "ChromeKit"]),
         .testTarget(name: "ProcessKitTests", dependencies: ["ProcessKit"]),
         .testTarget(name: "ChromeKitTests", dependencies: ["ChromeKit", "ProcessKit"]),
         .testTarget(name: "ScoutBridgeTests", dependencies: ["ScoutBridge", "ChromeKit", "ProcessKit"])
