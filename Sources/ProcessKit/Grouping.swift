@@ -10,10 +10,17 @@ struct ProjectLocator {
     private let markers = [".git", "Package.swift", "package.json", "Cargo.toml", "pyproject.toml",
                            "go.mod", "Gemfile", "pom.xml", "build.gradle", "requirements.txt"]
 
-    mutating func project(at cwd: String) -> Group? {
+    /// An agent session started in a folder that is no project, such as a workspace holding several,
+    /// makes that folder its place. Anything else there has no project.
+    mutating func project(at cwd: String, session: Bool = false) -> Group? {
         guard cwd.hasPrefix(home + "/") else { return nil }
         let pieces = cwd.dropFirst(home.count + 1).split(separator: "/")
         guard let top = pieces.first, !top.hasPrefix("."), !excluded.contains(top.lowercased()) else { return nil }
+        return marked(cwd, pieces) ?? (session ? .project(cwd) : nil)
+    }
+
+    private mutating func marked(_ cwd: String, _ pieces: [Substring]) -> Group? {
+        let top = pieces[0]
         if let cached = cache[cwd] { return cached.path == nil ? nil : cached }
         var directory = home
         let inWorkspace = containers.contains(top.lowercased())
@@ -39,6 +46,8 @@ struct Reading: Sendable {
     var path = ""
     var directory = ""
     var bytes: UInt64 = 0
+    /// The part of `bytes` that macOS has compressed. Nil when it could not be read.
+    var compressed: UInt64?
     var cpu: Double?
     var ports: [UInt16] = []
     var stopped = false
@@ -98,18 +107,35 @@ struct ProcessForest {
         return chain
     }
 
-    func projects() -> [Project] {
+    /// The group each process is listed under, and the processes with an agent above them.
+    func groups() -> (owners: [Int32: Group], protected: Set<Int32>) {
         var owners = [Int32: Group]()
         var protected = Set<Int32>()
-        var children = [Int32: [Reading]]()
-        var roots = [Group: [Reading]]()
+        let bundles = records.compactMapValues(\.path.appBundle)
+        // An app's helpers, and the tools it starts itself, go where the app goes: only the topmost process
+        // of a bundle says what it is. A shell in between ends that, as in a terminal.
+        func tooling(_ chain: [Reading]) -> Bool {
+            var owned = false
+            var seen = Set<String>()
+            for reading in chain.reversed() {
+                if let bundle = bundles[reading.id.pid] {
+                    owned = true
+                    if seen.insert(bundle).inserted, reading.isTool { return true }
+                } else if !reading.isTool {
+                    owned = false
+                } else if !owned {
+                    return true
+                }
+            }
+            return false
+        }
         for reading in records.values {
             let chain = ancestry(of: reading)
             if chain.contains(where: \.isAgent) { protected.insert(reading.id.pid) }
             let group: Group
             if let project = chain.compactMap(\.project).first {
                 group = project
-            } else if chain.contains(where: \.isTool) {
+            } else if tooling(chain) {
                 group = .tools
             } else if chain.contains(where: { $0.path.contains(".app/") || $0.path.isChromeBrowser }) {
                 group = .apps
@@ -118,7 +144,13 @@ struct ProcessForest {
             }
             owners[reading.id.pid] = group
         }
+        return (owners, protected)
+    }
 
+    func projects() -> [Project] {
+        let (owners, protected) = groups()
+        var children = [Int32: [Reading]]()
+        var roots = [Group: [Reading]]()
         for reading in records.values {
             guard let owner = owners[reading.id.pid] else { continue }
             // A parent may have exited between samples. Never attach to a recycled PID.
@@ -133,6 +165,7 @@ struct ProcessForest {
         func node(_ reading: Reading) -> ProcessNode {
             let descendants = (children[reading.id.pid] ?? []).sorted(by: { $0.id.start < $1.id.start }).map(node)
             let total = descendants.reduce(reading.bytes) { $0 + $1.bytes }
+            let compressed = reading.compressed.map { own in descendants.reduce(own) { $0 + ($1.compressed ?? 0) } }
             let cpu = reading.cpu.map { initial in descendants.reduce(initial) { $0 + ($1.cpu ?? 0) } }
             let ports = Set(reading.ports + descendants.flatMap(\.ports)).sorted()
             let protection: Protection?
@@ -154,7 +187,7 @@ struct ProcessForest {
 
             return ProcessNode(id: reading.id, name: reading.chromeService ?? reading.chromeRole?.label ?? reading.title, path: reading.path, directory: reading.directory,
                                bytes: total, cpu: cpu, ports: ports, activity: detail, protection: protection, children: descendants, chromeRole: reading.chromeRole,
-                               chromeClient: reading.chromeClient)
+                               chromeClient: reading.chromeClient, parent: reading.parent, started: reading.startSeconds, compressed: compressed)
         }
 
         return roots.map { group, readings in

@@ -8,17 +8,17 @@ struct ScoutEditor: View {
     @Environment(ScoutLibrary.self) private var library
     @Environment(\.dismiss) private var dismiss
     @State private var text = ""
-    @State private var agent = ScoutAgent.codex
-    @State private var focus = ScoutFocus.memory
+    /// The note as the library last had it, to tell typing here from an answer saved in Ask Scout.
+    @State private var kept = ""
     @State private var report: ScoutReport?
     @State private var captured = Date.now
-    @State private var suggestion = ""
-    @State private var credit: String?
-    @State private var work: Task<Void, Never>?
     @State private var error: String?
     @State private var forgetting = false
-    private enum Page { case overview, preview, answer, notes }
+    private enum Page { case overview, notes }
     @State private var page = Page.overview
+
+    /// The saved note as it is now. Ask Scout can add to it while this is open.
+    private var note: ScoutNote? { library.notes[item.id] }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -28,10 +28,8 @@ struct ScoutEditor: View {
                 if report != nil {
                     Picker("View", selection: $page) {
                         Text("Overview").tag(Page.overview)
-                        if page == .preview { Text("Preview").tag(Page.preview) }
-                        if !suggestion.isEmpty { Text("Analysis").tag(Page.answer) }
                         Text("Note").tag(Page.notes)
-                    }.labelsHidden().pickerStyle(.segmented).fixedSize().disabled(work != nil)
+                    }.labelsHidden().pickerStyle(.segmented).fixedSize()
                 }
             }
             if let path = item.subject?.path {
@@ -40,7 +38,7 @@ struct ScoutEditor: View {
             }
             Divider()
             if page == .notes {
-                if let note = item.note {
+                if let note {
                     Text("Saved \(note.date.formatted()) · \(note.source)").foregroundStyle(.secondary)
                 }
                 Text("Local note").font(.headline)
@@ -48,43 +46,17 @@ struct ScoutEditor: View {
                     .background(.quaternary, in: RoundedRectangle(cornerRadius: 8))
             } else if let report {
                 ScrollView {
-                    VStack(alignment: .leading, spacing: 14) {
-                        switch page {
-                        case .overview: ScoutEvidence(report: report, captured: captured)
-                        case .preview:
-                            Text("Prompt for \(agent.rawValue)").font(.headline)
-                            Text("Your CLI may send these names and readings to its provider and use your plan. Paths, project names and notes are excluded.")
-                                .foregroundStyle(.secondary)
-                            Text(report.prompt(focus)).font(.callout.monospaced()).textSelection(.enabled)
-                                .padding(12).frame(maxWidth: .infinity, alignment: .leading)
-                                .background(.quaternary, in: RoundedRectangle(cornerRadius: 8))
-                        case .answer:
-                            Text("\(answerSource) · \(answerFocus.rawValue) · \(captured.formatted(date: .omitted, time: .standard))")
-                                .font(.headline)
-                            Text(suggestion).lineSpacing(4).textSelection(.enabled)
-                            Text("Check this interpretation against the readings before saving.").foregroundStyle(.secondary)
-                        case .notes: EmptyView()
-                        }
-                    }.frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 2)
-                }.id(page).frame(minHeight: 0, maxHeight: .infinity)
+                    VStack(alignment: .leading, spacing: 14) { ScoutEvidence(report: report, captured: captured) }
+                        .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 2)
+                }.frame(minHeight: 0, maxHeight: .infinity)
             } else { ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity) }
             if let error { Text(error).foregroundStyle(.red) }
             Divider()
-            if page == .overview, report != nil {
-                HStack {
-                    Picker("Investigate", selection: $focus) {
-                        ForEach(ScoutFocus.allCases, id: \.self) { Text($0.rawValue) }
-                    }.pickerStyle(.segmented)
-                    Picker("Agent", selection: $agent) {
-                        ForEach(ScoutAgent.allCases, id: \.self) { Text($0.rawValue) }
-                    }.labelsHidden().frame(width: 135)
-                }
-            }
             actions
         }.padding(20).frame(width: 590, height: 475)
             .task {
-                text = item.note?.text ?? ""
-                if ScoutAgent.codex.executable == nil { agent = .claude }
+                text = note?.text ?? ""
+                kept = text
                 guard let snapshot = model.snapshot,
                       let subject = ScoutSubject.inventory(snapshot.projects).first(where: { $0.id == item.id })
                 else { page = .notes; return }
@@ -92,12 +64,16 @@ struct ScoutEditor: View {
                 let points = await model.monitor.scoutHistory(for: subject.largest.id)
                 report = ScoutReport(subject: subject, snapshot: snapshot, points: points)
             }
-            .onDisappear { work?.cancel() }
+            .onChange(of: note?.text) { _, saved in
+                // An answer saved from Ask Scout shows here, unless that would drop something typed and not yet saved.
+                if text == kept { text = saved ?? "" }
+                kept = saved ?? ""
+            }
     }
 
     private var actions: some View {
         HStack {
-            if page == .notes, item.note != nil {
+            if page == .notes, note != nil {
                 Button("Forget", role: .destructive) { forgetting = true }
                     .confirmationDialog("Forget this note?", isPresented: $forgetting) {
                         Button("Forget note", role: .destructive) { save(nil) }
@@ -105,52 +81,21 @@ struct ScoutEditor: View {
             }
             Button("Close") { dismiss() }.keyboardShortcut(.cancelAction)
             Spacer()
-            if let work {
-                ProgressView().controlSize(.small)
-                Button("Cancel request") { work.cancel() }
-            } else if page == .notes {
+            if page == .notes {
                 let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
                 Button("Save note") {
-                    save(ScoutNote(id: item.id, name: item.name, text: trimmed, source: credit ?? "Manual"))
-                }.disabled(trimmed.isEmpty || library.unreadable || trimmed == item.note?.text)
+                    save(ScoutNote(id: item.id, name: item.name, text: trimmed, source: "Manual"))
+                }.disabled(trimmed.isEmpty || library.unreadable || trimmed == note?.text)
                     .buttonStyle(.borderedProminent)
             } else if let report {
-                switch page {
-                case .overview:
-                    Text("Local snapshot").font(.caption).foregroundStyle(.secondary)
-                    Button("Preview question") { page = .preview }.buttonStyle(.borderedProminent)
-                case .preview:
-                    Button("Back") { page = .overview }
-                    Button("Send to \(agent.rawValue)") { ask(report) }.buttonStyle(.borderedProminent)
-                case .answer:
-                    Button("Add to note") {
-                        text = [text, suggestion].filter { !$0.isEmpty }.joined(separator: "\n")
-                        credit = answerSource
-                        page = .notes
-                        suggestion = ""
-                    }.buttonStyle(.borderedProminent)
-                case .notes: EmptyView()
+                Text("Local snapshot").font(.caption).foregroundStyle(.secondary)
+                Button { model.ask(.subject(report.subject)) } label: {
+                    HStack(spacing: 6) {
+                        ScoutFigure(size: 18, lively: false)
+                        Text("Ask Scout")
+                    }
                 }
-            }
-        }
-    }
-
-    @State private var answerSource = ""
-    @State private var answerFocus = ScoutFocus.memory
-
-    private func ask(_ report: ScoutReport) {
-        error = nil
-        work = Task {
-            defer { work = nil }
-            do {
-                let result = try await agent.explain(report, focus: focus, claudeFolder: model.chat.claudeFolder)
-                try Task.checkCancellation()
-                suggestion = result
-                answerSource = agent.rawValue
-                answerFocus = focus
-                page = .answer
-            } catch {
-                if !Task.isCancelled { self.error = error.localizedDescription }
+                .help("Opens Ask Scout about \(report.subject.title). What Is Sent there shows what goes with a question.")
             }
         }
     }

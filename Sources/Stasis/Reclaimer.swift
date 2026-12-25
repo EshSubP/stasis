@@ -9,13 +9,19 @@ final class Reclaimer {
     enum Request: Identifiable {
         case quit([AppGroup])
         case force(AppGroup, title: String)
-        case end(ProcessNode, force: Bool)
+        case clear(ProcessNode, force: Bool)
+        /// An app from the home screen. It is asked to close, so it can save first.
+        case clearApp(AppGroup, title: String)
+        /// Everything running in one project. `spared` when Stasis or what launched it was left out.
+        case clearProject(name: String, nodes: [ProcessNode], sessions: [AgentSession], spared: Bool)
 
         var id: String {
             switch self {
             case .quit(let apps): "quit " + apps.map(\.id).joined(separator: "\n")
             case .force(let app, _): "force " + app.id
-            case .end(let node, let force): "end \(node.id.pid) \(node.id.start) \(force)"
+            case .clear(let node, let force): "clear \(node.id.pid) \(node.id.start) \(force)"
+            case .clearApp(let app, _): "clear app " + app.id
+            case .clearProject(let name, let nodes, _, _): "clear project \(name) " + nodes.map { "\($0.id.pid)" }.joined(separator: " ")
             }
         }
 
@@ -23,7 +29,9 @@ final class Reclaimer {
             switch self {
             case .quit(let apps): "Quit \(apps.count) " + (apps.count == 1 ? "app?" : "apps?")
             case .force(_, let title): "Force quit \(title)?"
-            case .end(let node, let force): (force ? "Force end " : "End ") + node.name + "?"
+            case .clear(let node, let force): (force ? "Force clear " : "Clear ") + node.name + "?"
+            case .clearApp(_, let title): "Clear \(title)?"
+            case .clearProject(let name, _, _, _): "Clear everything running in \(name)?"
             }
         }
 
@@ -31,7 +39,8 @@ final class Reclaimer {
             switch self {
             case .quit(let apps): apps.count == 1 ? "Quit" : "Quit \(apps.count) Apps"
             case .force: "Force Quit"
-            case .end(_, let force): force ? "Force End" : "End"
+            case .clear(_, let force): force ? "Force Clear" : "Clear"
+            case .clearApp, .clearProject: "Clear"
             }
         }
 
@@ -44,15 +53,30 @@ final class Reclaimer {
             case .force(let app, _):
                 let count = app.count == 1 ? "its process ends" : "its \(app.count) processes end"
                 return "The app gets no chance to save, and \(count) at once. Unsaved changes are lost."
-            case .end(let node, let force):
+            case .clear(let node, let force):
                 let children = node.size - 1
                 let subject = children == 0 ? "This process"
                     : "This process and its \(children) " + (children == 1 ? "child" : "children")
                 var text = force
                     ? subject + (children == 0 ? " ends" : " end") + " at once, with no chance to save or clean up."
                     : subject + (children == 0 ? " is" : " are") + " asked to stop. Anything unsaved there is lost."
+                text += " Nothing is kept to wake later."
                 if node.protection == .agent { text += " An agent is running here, and what it is doing stops." }
                 return text + " Footprint: \(memoryLabel(node.bytes))."
+            case .clearApp(let app, let title):
+                return "\(title) is asked to close, as with Command–Q, and can ask you to save first. "
+                    + "Nothing is kept as a shadow. Footprint: \(memoryLabel(app.bytes))."
+            case .clearProject(let name, let nodes, let sessions, let spared):
+                let count = nodes.reduce(0) { $0 + $1.size }
+                var text = count == 1 ? "The one process in \(name) is asked to stop" : "All \(count) processes in \(name) are asked to stop"
+                if !sessions.isEmpty {
+                    let working = sessions.filter { $0.claude?.idle == false }.count
+                    text += ", including " + (sessions.count == 1 ? "1 agent session" : "\(sessions.count) agent sessions")
+                    if working > 0 { text += " (\(working) working)" }
+                }
+                text += ". Nothing is kept as a shadow, so none of it can be woken later, and anything unsaved is lost."
+                if spared { text += " Stasis and what started it keep running." }
+                return text + " Footprint: \(memoryLabel(nodes.reduce(0) { $0 + $1.bytes }))."
             }
         }
     }
@@ -66,9 +90,15 @@ final class Reclaimer {
 
     var request: Request?
     private var quitting = [String: Pending]()
-    private(set) var ending = [ProcessID: Date]()
+    private(set) var clearing = [ProcessID: Date]()
     /// When each app was last in front. Known only since Stasis started.
     private(set) var lastUsed = [pid_t: Date]()
+    @ObservationIgnored private let started = Date.now
+
+    /// How long an app has gone unused, counted from when Stasis started if it has not been in front since.
+    func unused(_ pid: pid_t?, at now: Date) -> TimeInterval {
+        max(0, now.timeIntervalSince(pid.flatMap { lastUsed[$0] } ?? started))
+    }
     @ObservationIgnored private var observer: NSObjectProtocol?
 
     init() {
@@ -85,9 +115,16 @@ final class Reclaimer {
         switch request {
         case .quit(let apps): quit(apps)
         case .force(let app, _): forceQuit(app)
-        case .end(let node, let force):
+        case .clear(let node, let force):
             Reclaim.end(tree: node, force: force)
-            ending[node.id] = .now
+            clearing[node.id] = .now
+        case .clearApp(let app, _): quit([app])
+        case .clearProject(_, let nodes, _, _):
+            for node in nodes {
+                Reclaim.end(tree: node)
+                // Every line inside the project shows that it is on its way out.
+                for member in node.flattened { clearing[member.id] = .now }
+            }
         }
     }
 
@@ -116,13 +153,13 @@ final class Reclaimer {
 
     /// Forgets what has gone, and what the user kept open for a minute.
     func settle(_ snapshot: Snapshot, at now: Date) {
-        guard !quitting.isEmpty || !ending.isEmpty else { return }
+        guard !quitting.isEmpty || !clearing.isEmpty else { return }
         let roots = snapshot.projects.flatMap(\.processes)
         let live = Set(roots.map(\.id))
         quitting = quitting.filter { !$0.value.roots.isDisjoint(with: live) && now.timeIntervalSince($0.value.since) < 60 }
-        if !ending.isEmpty {
+        if !clearing.isEmpty {
             let alive = Set(roots.flatMap(\.flattened).map(\.id))
-            ending = ending.filter { alive.contains($0.key) && now.timeIntervalSince($0.value) < 60 }
+            clearing = clearing.filter { alive.contains($0.key) && now.timeIntervalSince($0.value) < 60 }
         }
     }
 }

@@ -9,6 +9,13 @@ extension String {
     }
 }
 
+extension String {
+    /// Part of macOS rather than something the user installed. /System/Applications holds Notes, Mail and the rest of what people open themselves.
+    package var isSystemPart: Bool {
+        ["/System/", "/usr/", "/Library/Apple/", "/bin/", "/sbin/"].contains(where: hasPrefix) && !contains("/Applications/")
+    }
+}
+
 extension ProcessNode {
     /// What groups this process tree with the others of its app.
     package var appKey: String { path.appBundle ?? (path.isEmpty ? name : path) }
@@ -40,9 +47,7 @@ package struct AppGroup: Identifiable, Sendable {
         let suffix = folder.range(of: ".app", options: .backwards)
         let bundled = id.hasSuffix(".app") || id.hasSuffix(".app.bundle")
         if bundled, let suffix { name = String(folder[..<suffix.lowerBound]) } else { name = roots.first?.name ?? folder }
-        // /System/Applications holds Notes, Mail and the rest of what people open themselves.
-        system = ["/System/", "/usr/", "/Library/Apple/", "/bin/", "/sbin/"].contains(where: id.hasPrefix)
-            && !id.contains("/Applications/")
+        system = id.isSystemPart
         main = self.roots.filter { node in
             guard let bundle = node.path.appBundle else { return false }
             let inner = node.path.dropFirst(bundle.count)

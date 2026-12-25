@@ -44,7 +44,9 @@ final class ScoutChat {
         didSet { UserDefaults.standard.set(claudeFolder ?? "", forKey: "scoutClaudeFolder") }
     }
     var busy: Bool { work != nil }
-    var title: String { topic?.title ?? "This Mac" }
+    var title: String { topic?.title ?? "Scout" }
+    /// About nothing in particular: the whole Mac.
+    var general: Bool { topic?.subject == nil && (topic?.id ?? "mac") == "mac" }
     var model: String { models[brain] ?? "" }
     var source: String { model.isEmpty ? brain.rawValue : "\(brain.rawValue) · \(model)" }
     private var work: Task<Void, Never>?
@@ -151,6 +153,7 @@ final class ScoutChat {
             panel = made
         }
         panel?.makeKeyAndOrderFront(nil)
+        panel?.orderFrontRegardless()
     }
 }
 
@@ -162,6 +165,8 @@ struct AskView: View {
     @State private var showingSent = false
     @State private var noted = Set<UUID>()
     @State private var naming: ScoutBrain?
+    /// Scout is pleased for a few seconds after an answer arrives.
+    @State private var cheering = false
     @State private var typed = ""
 
     var body: some View {
@@ -232,7 +237,13 @@ struct AskView: View {
 
     private var header: some View {
         HStack(spacing: 10) {
-            resourceIcon("Scout", size: 30).accessibilityHidden(true)
+            ScoutFigure(mood: chat.busy ? .busy : cheering ? .pleased : chat.turns.last?.problem != nil ? .alert : .calm, size: 44)
+                .accessibilityHidden(true)
+                .onChange(of: chat.busy) { _, busy in
+                    guard !busy, chat.turns.last?.answer != nil else { return }
+                    cheering = true
+                    Task { try? await Task.sleep(for: .seconds(3)); cheering = false }
+                }
             VStack(alignment: .leading, spacing: 1) {
                 Text(chat.title).font(.headline).lineLimit(1).truncationMode(.middle)
                 Text(subtitle).font(.callout).foregroundStyle(.secondary).lineLimit(1).monospacedDigit()
@@ -246,7 +257,8 @@ struct AskView: View {
 
     private var opening: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text("Ask Scout about \(chat.title)").font(.title3.weight(.semibold))
+            Text(chat.general ? "Hi, I'm Scout. Ask me anything about this Mac."
+                 : "Ask Scout about \(chat.title)").font(.title3.weight(.semibold))
             ForEach(chat.topic?.starters ?? [], id: \.self) { text in
                 Button(text) { chat.send(text) }.buttonStyle(.bordered).buttonBorderShape(.capsule)
             }
@@ -260,7 +272,8 @@ struct AskView: View {
                 .background(Color.primary.opacity(0.09), in: RoundedRectangle(cornerRadius: 14))
                 .frame(maxWidth: .infinity, alignment: .trailing)
             HStack(alignment: .top, spacing: 10) {
-                resourceIcon("Scout", size: 22).accessibilityHidden(true)
+                ScoutFigure(mood: turn.answer == nil && turn.problem == nil ? .busy : turn.problem != nil ? .alert : .calm,
+                            size: 28, lively: turn.answer == nil && turn.problem == nil).accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 6) {
                     if let answer = turn.answer {
                         Text("\(turn.source) · \(turn.seconds)s").font(.callout).foregroundStyle(.secondary)
@@ -308,7 +321,7 @@ struct AskView: View {
         let empty = chat.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         return VStack(alignment: .leading, spacing: 7) {
             HStack(alignment: .bottom, spacing: 8) {
-                TextField(chat.turns.isEmpty ? "Ask about \(chat.title)…" : "Ask a follow-up…", text: $chat.draft, axis: .vertical)
+                TextField(chat.turns.isEmpty ? (chat.general ? "Ask Scout anything…" : "Ask about \(chat.title)…") : "Ask a follow-up…", text: $chat.draft, axis: .vertical)
                     .lineLimit(1...4).textFieldStyle(.plain).focused($typing)
                     .onSubmit { chat.send() }.padding(.vertical, 5)
                 Button { chat.send() } label: {

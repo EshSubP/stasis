@@ -11,7 +11,6 @@ struct FreezerView: View {
     /// Rows the user switched away from their default.
     @State private var flipped = Set<UUID>()
     @State private var query = ""
-    @State private var confirming = false
     @State private var showResumed = false
     @State private var showAll = false
     @FocusState private var searching: Bool
@@ -41,11 +40,11 @@ struct FreezerView: View {
             header
             ScrollView {
                 VStack(alignment: .leading, spacing: 26) {
-                    hero(chosen)
+                    hero(chosen, of: ready)
                     if !frozen.isEmpty || ready.isEmpty {
-                        section("Frozen", count: frozen.count, bytes: frozen.reduce(0) { $0 + $1.bytes }) {
+                        section("Resting", count: frozen.count, bytes: frozen.reduce(0) { $0 + $1.bytes }) {
                             if frozen.isEmpty {
-                                empty("Nothing frozen yet", "Freeze an idle session, or right-click a dev server in a project and choose Freeze.")
+                                empty("No shadows yet", "Rest an idle session, an app or a Chrome window, or right-click a dev server in a project and choose Rest.")
                             } else {
                                 list(frozen) { FrozenRow(item: $0, updated: updated, terminal: terminal) }
                             }
@@ -56,39 +55,29 @@ struct FreezerView: View {
                         DisclosureGroup(isExpanded: $showResumed) {
                             list(resumed) { FrozenRow(item: $0, updated: updated, terminal: terminal) }.padding(.top, 8)
                         } label: {
-                            Text("Resumed  \(Text("\(resumed.count)").foregroundStyle(.secondary))").font(.headline)
+                            Text("Woken  \(Text("\(resumed.count)").foregroundStyle(.secondary))").font(.headline)
                         }
                     }
-                }.padding(.vertical, 18)
+                }.padding(.vertical, 18).remembersScroll()
             }
             Divider()
             HStack {
-                Label("Freezing ends the process and saves how to start it again", systemImage: "snowflake")
+                Label("Rest ends, quits or unloads something and keeps a shadow: how to bring it back", systemImage: "moon.zzz")
                 Spacer()
-                Picker("Resume in", selection: $terminal) {
+                Picker("Wake in", selection: $terminal) {
                     ForEach(TerminalApp.installed) { Text($0.rawValue).tag($0) }
                 }.fixedSize().controlSize(.small)
             }.font(.caption).foregroundStyle(.secondary).padding(.vertical, 12)
         }
         .padding(.horizontal, 24).padding(.top, 12)
         .background { Button("Find") { searching = true }.keyboardShortcut("f").hidden() }
-        .alert("Freeze \(chosen.count) \(chosen.count == 1 ? "session" : "sessions")?", isPresented: $confirming) {
-            Button("Freeze") {
-                freezer.freeze(chosen)
-                flipped.removeAll()
-            }
-            Button("Cancel", role: .cancel) {}
-        } message: {
-            Text("Each session ends and its conversation stays on disk. Text typed but not sent, and any loop or timer in a session, is lost."
-                 + (chosen.contains { $0.claude?.multiplexed == true } ? " Sessions in tmux close their pane." : ""))
-        }
     }
 
     private var header: some View {
         HStack(alignment: .top) {
             VStack(alignment: .leading, spacing: 3) {
-                Text("Freezer").font(.largeTitle.bold())
-                Text("Put work aside, get its memory back, pick it up later").foregroundStyle(.secondary).lineLimit(1)
+                Text("Shadows").font(.largeTitle.bold())
+                Text("Rest work to get its memory back, and wake it later").foregroundStyle(.secondary).lineLimit(1)
             }
             Spacer()
             HStack {
@@ -102,10 +91,10 @@ struct FreezerView: View {
         }.padding(.bottom, 10)
     }
 
-    private func hero(_ chosen: [AgentSession]) -> some View {
+    private func hero(_ chosen: [AgentSession], of ready: [AgentSession]) -> some View {
         HStack(spacing: 14) {
-            Image(systemName: "snowflake").font(.system(size: 26, weight: .medium)).foregroundStyle(.cyan)
-                .frame(width: 44, height: 44).background(.cyan.opacity(0.14), in: RoundedRectangle(cornerRadius: 11))
+            Image(systemName: "moon.zzz.fill").font(.system(size: 22, weight: .medium)).foregroundStyle(.tint)
+                .frame(width: 44, height: 44).background(.tint.opacity(0.14), in: RoundedRectangle(cornerRadius: 11))
             VStack(alignment: .leading, spacing: 2) {
                 Text(chosen.isEmpty ? "No sessions picked" : "\(memoryLabel(chosen.reduce(0) { $0 + $1.bytes })) in \(chosen.count) idle \(chosen.count == 1 ? "session" : "sessions")")
                     .font(.title3.bold()).monospacedDigit()
@@ -116,13 +105,17 @@ struct FreezerView: View {
             Picker("Idle for", selection: $days) {
                 ForEach([1, 3, 7, 14], id: \.self) { Text($0 == 1 ? "1 day" : "\($0) days").tag($0) }
             }.fixedSize()
-            Button("Freeze \(chosen.count)…") { confirming = true }
-                .buttonStyle(.borderedProminent).disabled(chosen.isEmpty || freezer.unreadable)
+            Button("Rest \(chosen.count)…") {
+                freezer.propose(chosen.count == 1 ? chosen[0].title : "\(chosen.count) idle sessions", sessions: ready, picked: chosen,
+                                staying: "every working session, dev server and other process")
+            }
+            .buttonStyle(.borderedProminent).disabled(chosen.isEmpty || freezer.unreadable)
+            .help("Shows what is kept and what is lost before anything stops")
         }.padding(14).background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 12))
     }
 
     private func readySection(_ ready: [AgentSession], rest: Int) -> some View {
-        section("Ready to freeze", count: ready.count, bytes: nil) {
+        section("Ready to rest", count: ready.count, bytes: nil) {
             if ready.isEmpty {
                 empty("No session has been idle that long", "Pick a shorter time to see more.")
             } else {
@@ -132,7 +125,7 @@ struct FreezerView: View {
                 }
             }
             if rest > 0 {
-                Text("\(rest) more \(rest == 1 ? "session is" : "sessions are") working, used recently, or cannot be resumed. They stay as they are.")
+                Text("\(rest) more \(rest == 1 ? "session is" : "sessions are") working, used recently, or cannot be woken later. They stay as they are.")
                     .font(.caption).foregroundStyle(.secondary)
             }
         }
@@ -162,7 +155,7 @@ struct FreezerView: View {
                 if count > 0 {
                     Text("\(count)").foregroundStyle(.secondary)
                     Spacer()
-                    if let bytes { Text("\(memoryLabel(bytes)) when frozen").foregroundStyle(.secondary) }
+                    if let bytes { Text("\(memoryLabel(bytes)) kept free").foregroundStyle(.secondary) }
                 }
             }.monospacedDigit()
             content()
@@ -187,7 +180,7 @@ struct FreezerView: View {
     }
 }
 
-private func ageLabel(_ seconds: TimeInterval) -> String {
+func ageLabel(_ seconds: TimeInterval) -> String {
     seconds < 60 ? "just now" : Duration.seconds(seconds).formatted(
         .units(allowed: [.days, .hours, .minutes], width: .narrow, maximumUnitCount: 1))
 }
@@ -207,15 +200,23 @@ private struct FrozenRow: View {
     private var caption: String {
         let date = item.resumed ?? item.frozen
         let age = ageLabel(max(0, updated.timeIntervalSince(date)))
-        return (item.directory as NSString).abbreviatingWithTildeInPath + (item.resumed == nil ? " · frozen " : " · resumed ")
+        return item.origin + (item.resumed == nil ? " · rested " : " · woken ")
             + (age == "just now" ? age : age + " ago")
     }
 
     var body: some View {
         HStack(spacing: 12) {
-            Image(systemName: item.thread == nil ? "terminal" : "bubble.left.and.text.bubble.right")
-                .foregroundStyle(item.resumed == nil ? .cyan : .secondary).frame(width: 24)
-                .help(item.thread == nil ? "A command. It starts over when resumed." : "A Claude Code conversation")
+            Group {
+                if let app = item.app {
+                    Image(nsImage: AppIcons.icon(app)).resizable().interpolation(.high).frame(width: 22, height: 22)
+                        .saturation(item.resumed == nil ? 1 : 0.2)
+                } else {
+                    Image(systemName: item.symbol)
+                        .foregroundStyle(item.resumed == nil ? AnyShapeStyle(.tint) : AnyShapeStyle(.secondary))
+                }
+            }
+            .frame(width: 24)
+            .help(kindHelp)
             VStack(alignment: .leading, spacing: 3) {
                 Text(item.title).fontWeight(.medium)
                 Text(caption).font(.caption).foregroundStyle(.secondary).truncationMode(.middle)
@@ -227,26 +228,34 @@ private struct FrozenRow: View {
                 Image(systemName: safe ? "checkmark.shield" : "exclamationmark.shield")
                     .foregroundStyle(safe ? Color.green : .orange)
                     .help(safe ? "Stasis keeps its own copy of this conversation"
-                          : "Stasis has no copy of this conversation. Resuming relies on Claude Code still having it.")
+                          : "Stasis has no copy of this conversation. Waking it relies on Claude Code still having it.")
             }
             Text(memoryLabel(item.bytes)).foregroundStyle(.secondary).monospacedDigit()
             if freezer.stopping[item.id] != nil || freezer.opening.contains(item.id) {
-                ProgressView().controlSize(.small).frame(width: 74)
+                ProgressView().controlSize(.small).frame(width: 92)
             } else if isLive {
-                Text("Running").foregroundStyle(.green).frame(width: 74)
+                Text("Running").foregroundStyle(.green).frame(width: 92)
             } else {
-                Button("Resume") { freezer.resume(item, in: terminal) }.frame(width: 74)
+                Button(item.resumed == nil ? "Wake" : "Wake Again") { freezer.resume(item, in: terminal) }.frame(width: 92)
             }
             Menu {
-                Button("Copy Command") { freezer.copy(item) }
-                Button("Show Folder in Finder") { NSWorkspace.shared.open(URL(fileURLWithPath: item.directory)) }
+                switch item.kind {
+                case .session, .command:
+                    Button("Copy Command") { freezer.copy(item) }
+                    Button("Show Folder in Finder") { NSWorkspace.shared.open(URL(fileURLWithPath: item.directory)) }
+                case .app:
+                    Button("Show App in Finder") { NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: item.app ?? "")]) }
+                case .window:
+                    Button("Open in Front Window") { freezer.openInFront(item) }
+                    Button("Copy Links") { freezer.copy(item) }
+                }
                 Divider()
                 Button("Remove…", role: .destructive) { removing = true }
             } label: { Image(systemName: "ellipsis") }
                 .menuStyle(.borderlessButton).menuIndicator(.hidden).frame(width: 24)
                 .accessibilityLabel("More for \(item.title)")
         }
-        .padding(.horizontal, 12).padding(.vertical, 9).help(item.command)
+        .padding(.horizontal, 12).padding(.vertical, 9).help(item.hint)
         .onAppear { note = item.note }
         .onChange(of: item.note) { note = item.note }
         .onChange(of: editing) { if !editing { save() } }
@@ -254,43 +263,18 @@ private struct FrozenRow: View {
         .alert("Remove \(item.title)?", isPresented: $removing) {
             Button("Remove", role: .destructive) { freezer.remove(item) }
             Button("Cancel", role: .cancel) {}
-        } message: {
-            Text(item.thread == nil ? "Stasis forgets the command and your note."
-                 : "Stasis forgets this entry and your note, and deletes its copy of the conversation. Claude Code deletes its own copy when it has not been used for a while.")
+        } message: { Text(item.removal) }
+    }
+
+    private var kindHelp: String {
+        switch item.kind {
+        case .session: "A Claude Code conversation"
+        case .command: "A command. It starts over when woken."
+        case .app: "An app. It opens again when woken."
+        case .window where item.seat == nil: "A \(item.appName) window that closed when it rested. Wake builds it again where it was."
+        case .window: "A \(item.appName) window, unloaded and minimised. Wake brings it back as it was."
         }
     }
 
     private func save() { freezer.update(item) { $0.note = note } }
-}
-
-/// Confirms freezing a command, which restarts from nothing.
-struct FreezeSheet: View {
-    @State var draft: Freezer.Draft
-    let freezer: Freezer
-    @Environment(\.dismiss) private var dismiss
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            Label("Freeze \(draft.node.name)", systemImage: "snowflake").font(.title2.bold())
-            Text("This ends the process\(draft.node.children.isEmpty ? "" : " and its children"), freeing up to \(memoryLabel(draft.node.bytes)). Resume runs the command again, so anything held only in memory is lost.")
-                .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-            Form {
-                TextField("Name", text: $draft.title)
-                TextField("Command", text: $draft.command, axis: .vertical).fontDesign(.monospaced).lineLimit(1...4)
-                TextField("Note", text: $draft.note, prompt: Text("What to remember"))
-                LabeledContent("Folder", value: (draft.node.directory as NSString).abbreviatingWithTildeInPath)
-            }
-            Text("Check the command, because some tools rename themselves while running. It is saved as plain text on this Mac, so take out any secrets. Environment variables are not saved.")
-                .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-            HStack {
-                Spacer()
-                Button("Cancel", role: .cancel) { dismiss() }.keyboardShortcut(.cancelAction)
-                Button("Freeze") {
-                    freezer.freeze(draft)
-                    dismiss()
-                }.keyboardShortcut(.defaultAction)
-                    .disabled(draft.command.trimmingCharacters(in: .whitespaces).isEmpty || freezer.unreadable)
-            }
-        }.padding(22).frame(width: 520)
-    }
 }

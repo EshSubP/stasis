@@ -2,6 +2,41 @@ import AppKit
 import ProcessKit
 import SwiftUI
 
+/// One running app, with what macOS knows about it.
+struct AppEntry: Identifiable {
+    enum Kind { case open, background, system }
+
+    let app: AppGroup
+    let kind: Kind
+    let title: String
+    let running: NSRunningApplication?
+    let front: Bool
+    /// Stasis, or what launched it.
+    let own: Bool
+    var id: String { app.id }
+    var selectable: Bool { kind != .system && !own }
+    /// A terminal emulator. Whatever runs in its tabs ends when it quits.
+    var isTerminal: Bool {
+        ["com.mitchellh.ghostty", "com.apple.Terminal", "com.googlecode.iterm2", "dev.warp.Warp-Stable", "net.kovidgoyal.kitty",
+         "org.alacritty", "com.github.wez.wezterm"].contains(running?.bundleIdentifier ?? "")
+    }
+
+    /// Every app among these process trees, largest first.
+    static func all(_ roots: [ProcessNode]) -> [AppEntry] {
+        let running = Dictionary(NSWorkspace.shared.runningApplications.map { ($0.processIdentifier, $0) },
+                                 uniquingKeysWith: { first, _ in first })
+        let front = NSWorkspace.shared.frontmostApplication?.processIdentifier
+        return AppCatalog.groups(roots).map { app in
+            let mains = app.main.compactMap { running[$0.id.pid] }
+            let regular = mains.first { $0.activationPolicy == .regular }
+            return AppEntry(app: app, kind: app.system ? .system : (regular == nil ? .background : .open),
+                            title: (regular ?? mains.first)?.localizedName ?? app.name, running: regular ?? mains.first,
+                            front: front != nil && app.main.contains { $0.id.pid == front },
+                            own: app.roots.contains { node in Reclaim.own.contains(where: node.contains(pid:)) })
+        }
+    }
+}
+
 /// One row per app, grouped by how it runs, with a way to quit what is not needed.
 struct ApplicationsView: View {
     let roots: [ProcessNode]
@@ -17,36 +52,15 @@ struct ApplicationsView: View {
     @State private var held: [String]?
     @FocusState private var searching: Bool
 
-    private enum Kind { case open, background, system }
-
-    private struct Entry: Identifiable {
-        let app: AppGroup
-        let kind: Kind
-        let title: String
-        let running: NSRunningApplication?
-        let front: Bool
-        /// Stasis, or what launched it.
-        let own: Bool
-        var id: String { app.id }
-        var selectable: Bool { kind != .system && !own }
-    }
+    private typealias Entry = AppEntry
+    private typealias Kind = AppEntry.Kind
 
     private let checkWidth: CGFloat = 20
     private let actionWidth: CGFloat = 88
     private var filter: String { query.trimmingCharacters(in: .whitespacesAndNewlines) }
 
     private func entries() -> [Entry] {
-        let running = Dictionary(NSWorkspace.shared.runningApplications.map { ($0.processIdentifier, $0) },
-                                 uniquingKeysWith: { first, _ in first })
-        let front = NSWorkspace.shared.frontmostApplication?.processIdentifier
-        let list = AppCatalog.groups(roots).map { app in
-            let mains = app.main.compactMap { running[$0.id.pid] }
-            let regular = mains.first { $0.activationPolicy == .regular }
-            return Entry(app: app, kind: app.system ? .system : (regular == nil ? .background : .open),
-                         title: (regular ?? mains.first)?.localizedName ?? app.name, running: regular ?? mains.first,
-                         front: front != nil && app.main.contains { $0.id.pid == front },
-                         own: app.roots.contains { node in Reclaim.own.contains(where: node.contains(pid:)) })
-        }
+        let list = AppEntry.all(roots)
         guard let held else { return list }
         let rank = Dictionary(held.enumerated().map { ($1, $0) }, uniquingKeysWith: { first, _ in first })
         return list.enumerated().sorted {
@@ -108,7 +122,7 @@ struct ApplicationsView: View {
                             heading("macOS", system, toggles: true)
                             if showSystem || !filter.isEmpty { rows(system) }
                         }
-                    }
+                    }.remembersScroll()
                 }
                 .onHover { inside in held = inside ? entries().map(\.id) : nil }
             }

@@ -116,3 +116,77 @@ import Testing
     store.deleteCopy(item)
     #expect(!store.hasCopy(item))
 }
+
+@Test func shadowsGroupByTheirProject() throws {
+    func shadow(_ directory: String, project: String? = nil) -> Frozen {
+        Frozen(title: "x", directory: directory, command: "true", bytes: 1, project: project, process: ProcessID(9, 9))
+    }
+    let running = ["/work/app", "/work/app/packages/web", "/work/other"]
+    // The folder recorded when it rested wins, even when that project is no longer running.
+    #expect(shadow("/work/gone/src", project: "/work/gone").home(among: running) == "/work/gone")
+    // Older records have none, so the deepest running project that holds the folder is used.
+    #expect(shadow("/work/app/packages/web/src").home(among: running) == "/work/app/packages/web")
+    #expect(shadow("/work/app").home(among: running) == "/work/app")
+    #expect(shadow("/work/application").home(among: running) == "/work/application")
+    #expect(shadow("/elsewhere").home(among: []) == "/elsewhere")
+}
+
+@Test func recordsFromBeforeProjectsStillLoad() throws {
+    let old = """
+    [{"bytes":42,"command":"npm run dev","directory":"/tmp/a","frozen":10,"id":"7B0F3D0E-3C0B-4E0B-9B1D-2B6E3B7A9C11",
+      "note":"","pid":9,"start":7,"title":"API"}]
+    """
+    let item = try #require(try JSONDecoder().decode([Frozen].self, from: Data(old.utf8)).first)
+    #expect(item.project == nil && item.thread == nil && item.resumed == nil)
+    #expect(item.home(among: ["/tmp"]) == "/tmp")
+    // Records from before apps and windows could rest are commands or conversations.
+    #expect(item.kind == .command && item.app == nil && item.pages == nil)
+}
+
+@Test func appsAndWindowsRestAsShadowsOfTheirOwn() throws {
+    let chrome = "/Applications/Google Chrome.app"
+    let app = Frozen(app: "/Applications/Notes.app", title: "Notes", bytes: 5, process: ProcessID(4, 4))
+    let pages = [Frozen.Page(url: "https://example.org/a?b=c#d", title: "A", pinned: true),
+                 Frozen.Page(url: "chrome://settings/", title: "Settings")]
+    let window = Frozen(window: "A", app: chrome, pages: pages, showing: 1, profile: "p-1", note: "taxes", bytes: 9,
+                        process: ProcessID(7, 7))
+    let other = Frozen(window: "B", app: chrome, pages: [], showing: nil, profile: "p-1", bytes: 0, process: ProcessID(7, 7))
+    #expect(app.kind == .app && window.kind == .window)
+    // An app stands by itself, whatever is running. Each window is its own group, even two from one browser.
+    #expect(app.home(among: ["/Applications"]) == "/Applications/Notes.app")
+    #expect(window.home(among: []) != other.home(among: []) && window.home(among: []) == window.home(among: [chrome]))
+    #expect(pages.map(\.host) == ["example.org", "settings"])
+    // Everything needed to open the window again survives the file.
+    let stored = try JSONDecoder().decode([Frozen].self, from: JSONEncoder().encode([app, window]))
+    #expect(stored == [app, window])
+    #expect(stored[1].pages == pages && stored[1].showing == 1 && stored[1].profile == "p-1" && stored[1].app == chrome)
+    #expect(stored[0].pages == nil && stored[0].thread == nil && stored[0].command.isEmpty)
+    // Site icons are kept with the window, and a record from before they were kept still opens.
+    let png = Data([0x89, 0x50, 0x4E, 0x47, 1, 2, 3])
+    let marked = Frozen(window: "A", app: chrome, pages: [Frozen.Page(url: "https://example.org/", title: "A", icon: "k1")], showing: 0,
+                        profile: "p-1", icons: ["k1": png], bytes: 9, process: ProcessID(7, 7))
+    let kept = try JSONDecoder().decode([Frozen].self, from: JSONEncoder().encode([marked]))
+    #expect(kept == [marked] && kept[0].icons == ["k1": png] && kept[0].pages?.first?.icon == "k1")
+    #expect(stored[1].icons == nil && stored[1].pages?.first?.icon == nil)
+    let old = #"[{"id":"\#(UUID().uuidString)","title":"A","directory":"","command":"","note":"","frozen":0,"bytes":1,"pid":7,"start":7,"app":"\#(chrome)","pages":[{"url":"https://example.org/","title":"A","pinned":false}],"showing":0,"profile":"p-1"}]"#
+    let before = try JSONDecoder().decode([Frozen].self, from: Data(old.utf8))
+    #expect(before[0].kind == .window && before[0].icons == nil && before[0].pages?.first?.icon == nil)
+    // A window that closes when it rests is built again from the file alone: where it sat on screen and the
+    // folder of its profile are kept with its pages, and through the file on disk as much as in memory.
+    let sat = Frozen.Place(left: -1200, top: 40, width: 1400, height: 900, state: "maximized")
+    let grouped = [Frozen.Page(url: "https://example.org/a", title: "A", group: 12), Frozen.Page(url: "https://example.org/b", title: "B")]
+    let band = Frozen.TabGroup(id: 12, title: "Work", color: "blue", collapsed: true)
+    let banded = Frozen(window: "A", app: chrome, pages: grouped, showing: 0, profile: "p-1", groups: [band], bytes: 9, process: ProcessID(7, 7))
+    let again = try JSONDecoder().decode([Frozen].self, from: JSONEncoder().encode([banded]))
+    #expect(again == [banded] && again[0].groups == [band] && again[0].pages?.map(\.group) == [12, nil])
+    #expect(before[0].groups == nil && before[0].pages?.first?.group == nil)
+    let closed = Frozen(window: "A", app: chrome, pages: pages, showing: 1, profile: "p-1", place: sat, folder: "Profile 3",
+                        bytes: 9, process: ProcessID(7, 7))
+    let url = FileManager.default.temporaryDirectory.appending(path: "closed-\(UUID().uuidString)/freezer.json")
+    defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
+    let store = FreezerStore(url: url)
+    try store.save([closed])
+    let back = try store.load()
+    #expect(back == [closed] && back[0].place == sat && back[0].folder == "Profile 3" && back[0].seat == nil && back[0].pages == pages)
+    #expect(before[0].place == nil && before[0].folder == nil)
+}

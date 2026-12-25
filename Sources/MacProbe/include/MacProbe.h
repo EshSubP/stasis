@@ -6,6 +6,9 @@
 typedef struct {
     pid_t parent;
     uint64_t start, cpu_ticks, footprint, start_seconds;
+    // The part of the footprint that macOS has compressed, in RAM or in swap. Valid when measured is set.
+    uint64_t compressed;
+    bool measured;
     bool stopped;
     char name[64];
     char cwd[1024];
@@ -15,7 +18,11 @@ typedef struct {
 int st_user_pids(pid_t *buffer, int capacity);
 bool st_read_process(pid_t pid, STProcess *out);
 int st_listeners(pid_t pid, uint16_t *ports, int capacity);
+// The process macOS holds responsible for this one, such as the app a service runs for. 0 when unknown.
+pid_t st_responsible(pid_t pid);
 uint64_t st_used_memory(void);
+// The compressed store of the whole Mac: the RAM it occupies, and the memory it holds, counted before compression.
+bool st_compressor(uint64_t *occupied, uint64_t *holds);
 int st_pressure(void);
 
 // Only session identifiers and their metadata roots leave this probe.

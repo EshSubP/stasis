@@ -95,6 +95,71 @@ enum AgentProbe {
         variable("CLAUDE_CONFIG_DIR", of: pid, limit: 1024).flatMap { $0.hasPrefix("/") ? $0 : nil }
     }
 
+    /// The launchd job this process runs in, such as com.example.agent. Nil when it runs in none.
+    static func job(_ pid: Int32) -> String? {
+        variable("XPC_SERVICE_NAME", of: pid, limit: 128).flatMap { $0.isEmpty || $0 == "0" ? nil : $0 }
+    }
+
+    /// macOS keeps the environment of its own programs to itself. True when this one's cannot be read.
+    static func hidden(_ pid: Int32) -> Bool {
+        inspect(pid) { count, data in
+            var rest = data
+            for _ in 0..<count {
+                guard let end = rest.firstIndex(of: 0) else { return false }
+                rest = rest[(end+1)...]
+            }
+            return rest.contains(UInt8(ascii: "="))
+        } != true
+    }
+
+    /// The process macOS holds responsible for this one when that is another: the app a service runs for,
+    /// or the app something was started from. Named after its app when it is in one.
+    static func owner(of pid: Int32) -> (name: String, pid: Int32)? {
+        let owner = st_responsible(pid)
+        var info = STProcess()
+        guard owner > 1, owner != pid, st_read_process(owner, &info) else { return nil }
+        let path = withUnsafeBytes(of: &info.executable) { String(decoding: $0.prefix(while: { $0 != 0 }), as: UTF8.self) }
+        let name = Whereabouts.bundle(path).map { (($0 as NSString).lastPathComponent as NSString).deletingPathExtension }
+            ?? (path as NSString).lastPathComponent
+        return name.isEmpty ? nil : (name, owner)
+    }
+
+    /// The Claude Code session a process was started in, as its environment names it.
+    static func session(_ pid: Int32) -> UUID? {
+        variable("CLAUDE_CODE_SESSION_ID", of: pid, limit: 36).flatMap { UUID(uuidString: $0) }
+    }
+
+    /// Looks a session up in Claude Code's data folder. Of a saved conversation only the two ends are read,
+    /// for the folder it started in and the title it was last given, never what was said in between.
+    static func trace(_ id: UUID, home: String, folder: String? = nil) -> SessionTrace? {
+        let root = URL(fileURLWithPath: folder ?? home + "/.claude"), files = FileManager.default
+        var found = SessionTrace()
+        for file in (try? files.contentsOfDirectory(at: root.appendingPathComponent("sessions"), includingPropertiesForKeys: nil)) ?? [] {
+            guard file.pathExtension == "json", let pid = Int32(file.deletingPathExtension().lastPathComponent) else { continue }
+            var info = STProcess()
+            // A file can outlive its process, and the number can belong to something else by now.
+            guard st_read_process(pid, &info), let live = claude(pid, start: info.start_seconds, home: home, folder: folder),
+                  live.sessionId == id else { continue }
+            found = SessionTrace(title: live.name, directory: live.cwd, pid: pid)
+        }
+        let name = id.uuidString.lowercased() + ".jsonl"
+        let saved = ((try? files.contentsOfDirectory(at: root.appendingPathComponent("projects"), includingPropertiesForKeys: nil)) ?? [])
+            .map { $0.appendingPathComponent(name) }.first { files.fileExists(atPath: $0.path) }
+        guard let saved, let handle = try? FileHandle(forReadingFrom: saved) else { return found.pid == nil ? nil : found }
+        defer { try? handle.close() }
+        func lines(_ data: Data?) -> [[String: Any]] {
+            (data ?? Data()).split(separator: UInt8(ascii: "\n")).compactMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
+        }
+        let head = lines(try? handle.read(upToCount: 65536))
+        let size = (try? handle.seekToEnd()) ?? 0
+        try? handle.seek(toOffset: size > 65536 ? size - 65536 : 0)
+        let tail = lines(try? handle.readToEnd())
+        found.directory = found.directory ?? head.lazy.compactMap { $0["cwd"] as? String }.first
+        found.title = found.title ?? tail.reversed().lazy.compactMap { ($0["customTitle"] ?? $0["aiTitle"]) as? String }.first
+        found.written = (try? files.attributesOfItem(atPath: saved.path))?[.modificationDate] as? Date
+        return found
+    }
+
     /// The full command line. Read only when the user freezes this process.
     static func arguments(_ pid: Int32) -> [String]? {
         inspect(pid) { count, data in

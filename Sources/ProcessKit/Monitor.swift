@@ -27,7 +27,52 @@ package actor Monitor {
     private var growth = GrowthTracker()
     private var rising = [ProcessGrowth]()
     private var historyFailed = false
-    package init() {}
+    /// The agent session each parentless process names in its environment, asked once. Nil inside is none.
+    private var starters: [ProcessID: UUID?] = [:]
+    /// The folder each of those sessions ran in, looked up once.
+    private var folders: [UUID: String?] = [:]
+    /// What each row hangs from, kept while its parent stays the same. Something left on its own is read again
+    /// after a minute, because the session that started it can end.
+    private var origins: [ProcessID: (parent: Int32, read: Int64, origin: Origin?)] = [:]
+
+    private func placed(_ projects: [Project], at now: Int64) -> [Project] {
+        var next: [ProcessID: (parent: Int32, read: Int64, origin: Origin?)] = [:]
+        let result = projects.map { project in
+            Project(project.id, project.processes.map { row in
+                var row = row
+                if let known = origins[row.id], known.parent == row.parent, known.origin?.isLeft != true || now - known.read < 60 {
+                    next[row.id] = known
+                } else {
+                    next[row.id] = (row.parent, now, ScoutOrigin.live(row))
+                }
+                row.origin = next[row.id]?.origin
+                return row
+            })
+        }
+        origins = next
+        return result
+    }
+    /// Reads the session a process names, and the data folder to look it up in. macOS hides the environment of its own programs.
+    private let starter: @Sendable (Int32) -> (session: UUID, data: String?)?
+    package init() {
+        starter = { pid in AgentProbe.session(pid).map { ($0, AgentProbe.claudeFolder(pid)) } }
+    }
+    init(starter: @escaping @Sendable (Int32) -> (session: UUID, data: String?)?) { self.starter = starter }
+
+    /// The folder of the agent session that started this process, when its environment still names one.
+    private func origin(of id: ProcessID, keeping next: inout [ProcessID: UUID?]) -> String? {
+        if let asked = starters[id] {
+            next[id] = asked
+            return asked.flatMap { folders[$0] ?? nil }
+        }
+        let found = starter(id.pid)
+        next[id] = .some(found?.session)
+        guard let found else { return nil }
+        if let known = folders[found.session] { return known }
+        let folder = AgentProbe.trace(found.session, home: NSHomeDirectory(), folder: found.data)?.directory
+        folders[found.session] = .some(folder)
+        return folder
+    }
 
     package func scoutHistory(for id: ProcessID) -> [ScoutPoint] {
         growth.readings(for: id)
@@ -39,10 +84,12 @@ package actor Monitor {
                                 now: Int64(Date.now.timeIntervalSince1970))
     }
 
-    package func sample(includeAgents: Bool = false, recordHistory: Bool = false) -> Snapshot {
+    /// `origins` reads what the top of each row hangs from, for the screens that list processes.
+    package func sample(includeAgents: Bool = false, recordHistory: Bool = false, origins: Bool = false) -> Snapshot {
         var locator = ProjectLocator(home: NSHomeDirectory())
         var next: [ProcessID: Counter] = [:]
         var nextRoles: [ProcessID: ChromeIdentity] = [:]
+        var nextStarters: [ProcessID: UUID?] = [:]
         var records: [Int32: Reading] = [:]
         var pids = [pid_t](repeating: 0, count: max(512, Int(st_user_pids(nil, 0)) + 128))
         let count = pids.withUnsafeMutableBufferPointer { st_user_pids($0.baseAddress, Int32($0.count)) }
@@ -60,6 +107,7 @@ package actor Monitor {
                                   path: path, directory: directory, bytes: info.footprint,
                                   cpu: current.percent(since: counters[id]), stopped: info.stopped)
             reading.startSeconds = info.start_seconds
+            if info.measured { reading.compressed = info.compressed }
             if reading.chromeHelper {
                 let fallback: ChromeRole = path.contains("Renderer") ? .renderer : .other
                 let identity = roles[id] ?? ChromeRole.read(pid, fallback: fallback)
@@ -69,7 +117,13 @@ package actor Monitor {
                 nextRoles[id] = identity
             }
             if (!path.contains(".app/") && !path.isChromeBrowser) || reading.isTool {
-                reading.project = locator.project(at: directory)
+                reading.project = locator.project(at: directory, session: reading.isAgent)
+            }
+            // Something left on its own in a folder that says nothing, such as a scratchpad, belongs where the
+            // agent session that started it ran. A tmux server is left alone, since unrelated work runs under it.
+            if reading.project == nil, info.parent == 1, !["", "/"].contains(directory), !path.contains(".app/"), !name.hasPrefix("tmux"),
+               let folder = origin(of: id, keeping: &nextStarters) {
+                reading.project = locator.project(at: folder, session: true)
             }
             if reading.project != nil || reading.isTool {
                 let n = ports.withUnsafeMutableBufferPointer { st_listeners(pid, $0.baseAddress, Int32($0.count)) }
@@ -78,6 +132,7 @@ package actor Monitor {
             records[pid] = reading
         }
         roles = nextRoles
+        starters = nextStarters
         counters = next
         let used = st_used_memory()
         var ticks = STCPUTicks()
@@ -86,14 +141,17 @@ package actor Monitor {
         previousCPU = currentCPU
         var swap: UInt64 = 0
         let swapUsed = st_swap_used(&swap) ? swap : nil
+        var occupied: UInt64 = 0, holds: UInt64 = 0
+        let compressor = st_compressor(&occupied, &holds) ? Compressor(occupied: occupied, holds: holds) : nil
         let forest = ProcessForest(records: records)
         let now = Int64(Date.now.timeIntervalSince1970)
         let due = recordHistory && (lastRecord.map { now < $0 || now - $0 >= 15 } ?? true)
-        var snapshot = Snapshot(projects: forest.projects(),
+        let projects = forest.projects()
+        var snapshot = Snapshot(projects: origins ? placed(projects, at: now) : projects,
                         pressure: Pressure(rawValue: st_pressure()) ?? .unknown,
                         used: used > 0 ? used : nil, total: ProcessInfo.processInfo.physicalMemory,
                         sessions: (includeAgents || due) ? AgentIndex.discover(records, home: NSHomeDirectory()) : [],
-                        systemCPU: utilization, swapUsed: swapUsed, resources: forest.breakdown())
+                        systemCPU: utilization, swapUsed: swapUsed, resources: forest.breakdown(), compressor: compressor)
         if due {
             var bytes: UInt64 = 0
             let traffic = st_swap_traffic(&bytes) ? bytes : nil

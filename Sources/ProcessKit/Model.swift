@@ -54,6 +54,8 @@ package struct ProcessNode: Identifiable, Sendable {
     package let path: String
     package let directory: String
     package let bytes: UInt64
+    /// The part of `bytes` that macOS has compressed, in RAM or in swap. Nil when it could not be read.
+    package let compressed: UInt64?
     package let cpu: Double?
     package let ports: [UInt16]
     package let activity: String
@@ -61,17 +63,24 @@ package struct ProcessNode: Identifiable, Sendable {
     package let chromeRole: ChromeRole?
     /// Chrome's own ID for a renderer, unique within one browser process.
     package let chromeClient: Int32?
+    /// The process that started it. 1 is launchd: a job of its own, or something whose starter has exited.
+    package let parent: Int32
+    /// Seconds since 1970. Zero when unknown.
+    package let started: UInt64
+    /// What it hangs from. Read for the top of each row, and only when a list is being shown.
+    package var origin: Origin?
     package let children: [ProcessNode]
 
     package init(id: ProcessID, name: String, path: String = "", directory: String = "",
                  bytes: UInt64, cpu: Double?, ports: [UInt16] = [], activity: String,
                  protection: Protection? = nil, children: [ProcessNode] = [], chromeRole: ChromeRole? = nil,
-                 chromeClient: Int32? = nil) {
+                 chromeClient: Int32? = nil, parent: Int32 = 0, started: UInt64 = 0, compressed: UInt64? = nil) {
         self.id = id
         self.name = name
         self.path = path
         self.directory = directory
         self.bytes = bytes
+        self.compressed = compressed
         self.cpu = cpu
         self.ports = ports
         self.activity = activity
@@ -79,6 +88,8 @@ package struct ProcessNode: Identifiable, Sendable {
         self.children = children
         self.chromeRole = chromeRole
         self.chromeClient = chromeClient
+        self.parent = parent
+        self.started = started
     }
 
     package func matches(_ query: String) -> Bool {
@@ -112,6 +123,7 @@ package struct Snapshot: Sendable {
     package var rising: [ProcessGrowth] = []
     package let systemCPU: Double?
     package let swapUsed: UInt64?
+    package let compressor: Compressor?
     package let resources: [ResourceUsage]
     package let sessions: [AgentSession]
     package let projects: [Project]
@@ -120,9 +132,11 @@ package struct Snapshot: Sendable {
     package let total: UInt64
 
     package init(projects: [Project], pressure: Pressure, used: UInt64?, total: UInt64, sessions: [AgentSession] = [],
-                 systemCPU: Double? = nil, swapUsed: UInt64? = nil, resources: [ResourceUsage] = []) {
+                 systemCPU: Double? = nil, swapUsed: UInt64? = nil, resources: [ResourceUsage] = [],
+                 compressor: Compressor? = nil) {
         self.systemCPU = systemCPU
         self.swapUsed = swapUsed
+        self.compressor = compressor
         self.resources = resources
         self.sessions = sessions
         self.projects = projects

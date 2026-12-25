@@ -77,6 +77,16 @@ private func renderer(_ pid: Int32, _ bytes: UInt64, client: Int32?, role: Chrom
     #expect(memory.rows[1].shared)
     #expect(memory.rows[1].detail == "light.test · also frames in 1 other tab")
     #expect(memory.rows[2].uses.map(\.window) == [2])
+    // Windows are numbered in report order and hold every tab, loaded or not.
+    #expect(memory.windows.map(\.id) == [1, 2])
+    #expect(memory.windows.map { $0.tabs.map(\.id) } == [[1, 2, 4, 5], [3]])
+    #expect(memory.groups.first { $0.row.title == "Heavy" }?.window == 1)
+    // The numbering follows Chrome's window IDs, not the order profiles happen to report in.
+    let turned = TabMemory(browser: browser, reports: [try report("b", [tabs[2]]), try report("a", [tabs[0], tabs[1]])])
+    #expect(turned.windows.map { $0.tabs.map(\.id) } == [[1, 2], [3]])
+    #expect(turned.rows.first { $0.title == "Framed" }?.uses.map(\.window) == [2])
+    // Light's renderer also draws a frame for a tab in the other window.
+    #expect(memory.groups.first { $0.row.title == "Light" }?.window == nil)
     #expect(memory.unnamed.map(\.id.pid) == [13])
     #expect(memory.extensions.map(\.id.pid) == [14])
     #expect(memory.unloaded.map(\.id) == [4])

@@ -71,9 +71,9 @@ enum Jump {
         return Dictionary(zip(ids.map(String.init), names.map(String.init))) { first, _ in first }
     }
 
-    /// False when the tab could not be found, such as when Stasis may not control Ghostty.
-    private static func ghostty(_ device: String, _ titles: [String]) async -> Bool {
-        guard let before = await ghosttyTitles() else { return false }
+    /// The ID of the Ghostty terminal on `device`. Nil when it could not be found, such as when Stasis may not control Ghostty.
+    private static func ghosttyTerminal(_ device: String, _ titles: [String]) async -> String? {
+        guard let before = await ghosttyTitles() else { return nil }
         // Claude Code titles its tab with a status mark and the conversation title.
         let named = before.filter { _, name in
             let parts = name.split(separator: " ", maxSplits: 1)
@@ -85,7 +85,7 @@ enum Jump {
             // Ghostty does not say which device a tab holds. So the tab is given a one-off title
             // through its device, found by that title, and given its own title back.
             let marker = "stasis-" + UUID().uuidString
-            guard write("\u{1B}]2;\(marker)\u{07}", to: device) else { return false }
+            guard write("\u{1B}]2;\(marker)\u{07}", to: device) else { return nil }
             for _ in 0..<8 where target == nil {
                 try? await Task.sleep(for: .milliseconds(120))
                 target = await ghosttyTitles()?.first { $0.value == marker }?.key
@@ -93,13 +93,48 @@ enum Jump {
             let old = target.flatMap { before[$0] } ?? ""
             _ = write("\u{1B}]2;\(String(old.unicodeScalars.filter { !CharacterSet.controlCharacters.contains($0) }))\u{07}", to: device)
         }
-        guard let target else { return false }
+        return target
+    }
+
+    private static func ghostty(_ device: String, _ titles: [String]) async -> Bool {
+        guard let target = await ghosttyTerminal(device, titles) else { return false }
         return await appleScript("""
             on run argv
                 tell application "Ghostty"
                     focus (first terminal whose id is (item 1 of argv))
                     activate
                 end tell
+            end run
+            """, [target]).problem == nil
+    }
+
+    /// What is running on a terminal device right now, by name.
+    private static func running(on device: String) async -> [String]? {
+        await Task.detached {
+            let process = Process(), output = Pipe()
+            process.executableURL = URL(fileURLWithPath: "/bin/ps")
+            process.arguments = ["-t", String(device.dropFirst("/dev/".count)), "-o", "comm="]
+            process.standardOutput = output
+            process.standardError = FileHandle.nullDevice
+            guard (try? process.run()) != nil else { return nil }
+            let text = String(decoding: output.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+            process.waitUntilExit()
+            return text.split(whereSeparator: \.isNewline).map { ($0.trimmingCharacters(in: .whitespaces) as NSString).lastPathComponent }
+        }.value
+    }
+
+    /// Closes the Ghostty tab or split on `device`, but only when nothing is left there except its shell.
+    /// A tab that is running anything else is left open. Returns whether it was closed.
+    static func closeIdleGhosttyTab(on device: String) async -> Bool {
+        guard device.wholeMatch(of: /\/dev\/ttys\d+/) != nil else { return false }
+        // The shell takes a moment to come back to its prompt.
+        try? await Task.sleep(for: .milliseconds(600))
+        let shells: Set<String> = ["login", "zsh", "-zsh", "bash", "-bash", "fish", "-fish", "sh", "-sh"]
+        guard let names = await running(on: device), !names.isEmpty, names.allSatisfy(shells.contains) else { return false }
+        guard let target = await ghosttyTerminal(device, []) else { return false }
+        return await appleScript("""
+            on run argv
+                tell application "Ghostty" to close (first terminal whose id is (item 1 of argv))
             end run
             """, [target]).problem == nil
     }

@@ -106,7 +106,7 @@ struct HistoryView: View {
                             }
                             Divider()
                             growth
-                        }.padding(.bottom, 10)
+                        }.padding(.bottom, 10).remembersScroll()
                     }
                 } else {
                     ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -120,7 +120,7 @@ struct HistoryView: View {
                     }
                 }.font(.caption).foregroundStyle(.secondary)
             }
-            .padding(.horizontal, 22).padding(.vertical, 12)
+            .padding(.horizontal, 24).padding(.vertical, 12)
             .frame(width: bounds.size.width, height: bounds.size.height)
         }
         .onChange(of: scope) { selection = nil; metric = .memory; series = nil; cursor = nil }

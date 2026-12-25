@@ -15,6 +15,8 @@ struct ProcessRow: View {
     @Binding var expanded: Set<ProcessID>
 
     @Environment(ScoutLibrary.self) private var library
+    /// Nil where a row is drawn outside the main window, which leaves Ask Scout out of its menu.
+    @Environment(MonitorModel.self) private var model: MonitorModel?
     @Environment(Reclaimer.self) private var reclaimer
     @Environment(Freezer.self) private var freezer
     @State private var expandedRoles: Set<ChromeRole> = []
@@ -35,6 +37,10 @@ struct ProcessRow: View {
 
     private var details: String {
         var lines = ["\(node.name) · PID \(node.id.pid)", node.path, node.directory]
+        if let origin = node.origin { lines.append(node.name + " " + origin.sentence() + ".") }
+        if let compressed = node.compressed, node.bytes > 0 {
+            lines.append("\(memoryLabel(node.bytes)): \(memoryLabel(node.bytes - min(node.bytes, compressed))) in memory, \(memoryLabel(min(node.bytes, compressed))) compressed by macOS")
+        }
         if !node.ports.isEmpty {
             lines.append("TCP listeners in tree: " + node.ports.map(String.init).joined(separator: ", "))
         }
@@ -67,12 +73,19 @@ struct ProcessRow: View {
                     } label: { Image(systemName: "book.closed.fill").foregroundStyle(Color.accentColor) }
                         .buttonStyle(.plain).help(note.text).accessibilityLabel("Read Scout note")
                 }
-                Text(node.name).fontWeight(depth == 0 ? .semibold : .regular)
-                    .lineLimit(1).truncationMode(.middle)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(node.name).fontWeight(depth == 0 ? .semibold : .regular)
+                        .lineLimit(1).truncationMode(.middle)
+                    // What it hangs from, so a leftover or an app's service can be told at a glance.
+                    if depth == 0, let origin = node.originLabel() {
+                        Text(origin).font(.caption).foregroundStyle(node.origin?.isLeft == true ? AnyShapeStyle(.orange) : AnyShapeStyle(.secondary))
+                            .lineLimit(1).truncationMode(.tail)
+                    }
+                }
             }
             .padding(.leading, CGFloat(min(depth, 4)) * 14)
             .frame(maxWidth: .infinity, alignment: .leading)
-            Text(reclaimer.ending[node.id] != nil ? "Ending…" : node.isChrome ? "PID \(node.id.pid)" : node.activity)
+            Text(reclaimer.clearing[node.id] != nil ? "Clearing…" : node.isChrome ? "PID \(node.id.pid)" : node.activity)
                 .foregroundStyle(.secondary).lineLimit(1)
                 .frame(width: 132, alignment: .leading)
             Text(node.cpu.map { String(format: "%.1f%%", $0) } ?? "—")
@@ -83,20 +96,21 @@ struct ProcessRow: View {
         .contentShape(Rectangle()).help(details)
         .accessibilityHint(details)
         .contextMenu {
+            if let model { Button("Ask Scout About \(node.name)…") { model.ask(.process(node)) } }
             if let subject = ScoutSubject(node) {
-                Button("Open in Scout") { library.editor = ScoutSelection(subject, library) }
+                Button("Snapshot and Note…") { library.editor = ScoutSelection(subject, library) }
             }
             // Stasis and what launched it stay out of reach.
             if !Reclaim.own.contains(where: node.contains(pid:)) {
                 Divider()
                 if node.freezable {
-                    Button("Freeze…") { freezer.prepare(node) }
+                    Button("Rest…") { freezer.propose(node) }
                 }
-                Button(node.children.isEmpty ? "End Process…" : "End Process Tree…") {
-                    reclaimer.request = .end(node, force: false)
+                Button(node.children.isEmpty ? "Clear Process…" : "Clear Process Tree…") {
+                    reclaimer.request = .clear(node, force: false)
                 }
-                Button(node.children.isEmpty ? "Force End…" : "Force End Tree…") {
-                    reclaimer.request = .end(node, force: true)
+                Button(node.children.isEmpty ? "Force Clear…" : "Force Clear Tree…") {
+                    reclaimer.request = .clear(node, force: true)
                 }
             }
         }

@@ -6,7 +6,8 @@ import notify
 // It leaves immediately unless Stasis is listening, then forwards one tab
 // report per sweep. Each reply from Stasis starts with the delay before the
 // next one. A second line, if any, is sent to the extension at once in place of
-// the next plain request. The extension accepts only tabs to unload or show.
+// the next plain request. The extension accepts only tabs to unload or show,
+// and a window to describe, close or open again.
 // Stasis posts a wake notification when it has such a request, so a click
 // there does not wait for the next sweep.
 guard CommandLine.arguments.dropFirst().first == "chrome-extension://foefnhcfdhfkbgkdnocnealokcakajmp/" else { exit(1) }
@@ -48,7 +49,8 @@ let browser = getppid()
     let lines = reply.split(separator: UInt8(ascii: "\n"), maxSplits: 1)
     guard let first = lines.first, let wait = Int32(String(decoding: first, as: UTF8.self)),
           (250...60_000).contains(wait) else { exit(0) }
-    if lines.count == 2, (2...100_000).contains(lines[1].count) {
+    // Chrome takes up to 1 MB from a helper. A window to open again can name hundreds of addresses.
+    if lines.count == 2, (2...900_000).contains(lines[1].count) {
         request = Data(lines[1])
         return nil
     }

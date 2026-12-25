@@ -1,29 +1,36 @@
 import SwiftUI
 import ProcessKit
-import Charts
-#if STASIS_TERMINAL
-import ScoutTerminal
-#endif
 
 @main
 struct StasisApp: App {
     @NSApplicationDelegateAdaptor(CompanionController.self) private var companion
     @AppStorage("appearance") private var appearance = Appearance.system
+    @AppStorage("scoutColour") private var scoutColour = ScoutColour.blue
     var body: some Scene {
         Window("Stasis", id: "monitor") {
             MonitorWindow(controller: companion, model: companion.model)
-                .frame(minWidth: 830, minHeight: 500)
+                .frame(minWidth: 720, minHeight: 500)
         }
-        .defaultSize(width: 1030, height: 680)
+        .defaultSize(width: 960, height: 680)
         .windowStyle(.hiddenTitleBar)
         .commands {
             CommandGroup(after: .windowArrangement) {
+                Button("Ask Scout") { companion.model.ask() }.keyboardShortcut("k")
                 Button("Show Menu Bar Companion") { companion.toggle() }
                     .keyboardShortcut("i", modifiers: [.command, .option])
+                Button("Show or Hide Shelf") { companion.toggleShelf() }
+                    .keyboardShortcut("s", modifiers: [.command, .option])
+                Button("Search Stasis…") { companion.surfaces.showLauncher() }
+            }
+            CommandGroup(replacing: .appSettings) {
+                Button("Where Stasis Shows Up…") { companion.surfaces.showSettings() }.keyboardShortcut(",")
             }
             CommandGroup(before: .sidebar) {
                 Picker("Appearance", selection: Binding(get: { appearance }, set: { appearance = $0; $0.apply() })) {
                     ForEach(Appearance.allCases) { Text($0.rawValue).tag($0) }
+                }
+                Picker("Scout Colour", selection: $scoutColour) {
+                    ForEach(ScoutColour.allCases) { Text($0.rawValue).tag($0) }
                 }
                 Divider()
             }
@@ -41,10 +48,7 @@ private struct MonitorWindow: View {
         get { model.selection }
         nonmutating set { model.selection = newValue }
     }
-    private var panel: Panel {
-        get { model.panel }
-        nonmutating set { model.panel = newValue }
-    }
+    private var panel: Panel { model.panel }
     @FocusState private var searching: Bool
 
     private var projects: [Project] { snapshot?.projects ?? [] }
@@ -54,110 +58,26 @@ private struct MonitorWindow: View {
     var body: some View {
         @Bindable var library = model.scout
         @Bindable var freezer = model.freezer
-        NavigationSplitView {
-            VStack(alignment: .leading, spacing: 0) {
-                HStack(spacing: 10) {
-                    resourceIcon("Stasis", size: 40)
-                    Text("Stasis").font(.title2.bold())
-                }.padding()
-                panelButton(.home, "Home", "house")
-                panelButton(.overview, "System Overview", "chart.bar.xaxis")
-                panelButton(.timeline, "Resource History", "clock.arrow.circlepath")
-                panelButton(.scout, "Scout", "book.closed")
-                panelButton(.agents, "Agent Sessions", "terminal")
-                panelButton(.freezer, "Freezer", "snowflake")
-                panelButton(.chrome, "Chrome Tabs", "globe")
-                List(selection: Binding(get: { panel == .processes ? selection : nil }, set: { value in
-                    if let value { selection = value; panel = .processes }
-                })) {
-                    ForEach([true, false], id: \.self) { isProject in
-                        let groups = projects.filter { ($0.id.path != nil) == isProject }
-                        if !groups.isEmpty {
-                            Section(isProject ? "Projects" : "On this Mac") {
-                                ForEach(groups) { project in
-                                    HStack {
-                                        Image(systemName: symbol(project.id))
-                                            .foregroundStyle(color(project.id))
-                                        Text(project.id.name).lineLimit(1)
-                                        Spacer()
-                                        Text(memoryLabel(project.bytes))
-                                            .font(.caption).foregroundStyle(.secondary)
-                                    }
-                                    .padding(.vertical, 4)
-                                    .tag(project.id)
-                                    .help(project.id.subtitle)
-                                }
-                            }
-                        }
-                    }
-                }.listStyle(.sidebar)
-                Divider()
-                if let snapshot {
-                    MemoryPanel(snapshot: snapshot, history: model.history).padding()
+        GeometryReader { window in
+            // The title bar is hidden. Its strip holds the window buttons above the rail, and Back above the screen.
+            let top = window.safeAreaInsets.top
+            HStack(spacing: 0) {
+                rail.padding(.top, top + 6)
+                    .background(Color.primary.opacity(0.035))
+                    .overlay(alignment: .trailing) { Color.primary.opacity(0.09).frame(width: 1) }
+                VStack(spacing: 0) {
+                    strip.frame(height: max(top, 28))
+                    screen.frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
             }
-            .navigationSplitViewColumnWidth(min: 210, ideal: 245, max: 360)
-            .alert("Freezer", isPresented: Binding(get: { freezer.problem != nil }, set: { if !$0 { freezer.problem = nil } })) {
-                Button("OK") {}
-            } message: { Text(freezer.problem ?? "") }
-        } detail: {
-            SwiftUI.Group {
-            if panel == .home {
-                if let snapshot {
-                    HomeView(snapshot: snapshot, updated: updated, open: { panel = $0 }, openProject: { project in
-                        selection = project
-                        panel = .processes
-                    }, ask: { model.ask($0) }, expanded: $model.homeExpanded)
-                } else {
-                    ProgressView("Reading system usage…")
-                }
-            } else if panel == .overview {
-                if let snapshot {
-                    OverviewView(snapshot: snapshot, updated: updated) { project in
-                        selection = project
-                        panel = .processes
-                    }
-                } else {
-                    ProgressView("Reading system usage…")
-                }
-            } else if panel == .timeline, let snapshot {
-                HistoryView(monitor: model.monitor, snapshot: snapshot)
-            } else if panel == .scout {
-                #if STASIS_TERMINAL
-                GeometryReader { bounds in
-                    VStack(spacing: 8) {
-                        Picker("Scout", selection: $model.showingTerminal) {
-                            Text("Software").tag(false)
-                            Text(model.terminal.running ? "Terminal •" : "Terminal").tag(true)
-                        }.labelsHidden().pickerStyle(.segmented).frame(width: 225).padding(.top, 8)
-                        if model.showingTerminal {
-                            AgentTerminal(session: model.terminal, snapshot: snapshot)
-                        } else {
-                            ScoutView(projects: projects)
-                        }
-                    }.frame(width: bounds.size.width, height: bounds.size.height, alignment: .top)
-                }
-                #else
-                ScoutView(projects: projects)
-                #endif
-            } else if panel == .agents {
-                AgentView(sessions: snapshot?.sessions ?? [], updated: updated)
-            } else if panel == .freezer {
-                FreezerView(sessions: snapshot?.sessions ?? [], updated: updated)
-            } else if panel == .chrome {
-                TabMemoryView(browsers: projects.flatMap(\.processes).filter(\.isChrome),
-                              feed: model.tabFeed, updated: updated)
-            } else if let selected, selected.id == .apps {
-                ApplicationsView(roots: selected.processes, updated: updated, expanded: $model.expanded)
-            } else {
-                processDetail
-            }
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background(Glass().ignoresSafeArea())
+            .ignoresSafeArea(edges: .top)
         }
+        .background(Glass().ignoresSafeArea())
+        .alert("Shadows", isPresented: Binding(get: { freezer.problem != nil }, set: { if !$0 { freezer.problem = nil } })) {
+            Button("OK") {}
+        } message: { Text(freezer.problem ?? "") }
         .sheet(item: $library.editor) { ScoutEditor(item: $0, model: model) }
-        .sheet(item: $freezer.draft) { FreezeSheet(draft: $0, freezer: freezer) }
+        .sheet(item: $freezer.plan) { RestReceipt(plan: $0, freezer: freezer, used: snapshot?.used, updated: updated) }
         .alert(model.reclaimer.request?.title ?? "", isPresented: Binding(
             get: { model.reclaimer.request != nil }, set: { if !$0 { model.reclaimer.request = nil } }
         ), presenting: model.reclaimer.request) { request in
@@ -169,30 +89,112 @@ private struct MonitorWindow: View {
         .environment(model.scout)
         .environment(model.reclaimer)
         .environment(model.freezer)
+        .environment(model)
         .onAppear {
             let action = openWindow
             controller.showMonitor = { action(id: "monitor") }
             Appearance(rawValue: UserDefaults.standard.string(forKey: "appearance") ?? "")?.apply()
             model.setMainVisible(true)
+            controller.surfaces.mainWindowChanged()
         }
         .onDisappear {
             model.setMainVisible(false)
-            #if STASIS_TERMINAL
-            model.terminal.stop()
-            #endif
+            controller.surfaces.mainWindowChanged()
         }
     }
 
-    private func panelButton(_ destination: Panel, _ title: String, _ icon: String) -> some View {
-        Button { panel = destination } label: {
-            HStack {
-                Label(title, systemImage: icon)
-                Spacer()
-                if panel == destination { Image(systemName: "checkmark") }
-            }.padding(8).contentShape(Rectangle())
-                .background(panel == destination ? Color.accentColor.opacity(0.18) : .clear,
-                            in: RoundedRectangle(cornerRadius: 7))
-        }.buttonStyle(.plain).padding(.horizontal, 10).padding(.bottom, 6)
+    /// The few places to start from, as icons down the window's leading edge.
+    private var rail: some View {
+        // A screen reached from another keeps its starting place lit.
+        let root = model.trail.first?.panel ?? panel
+        return VStack(spacing: 5) {
+            resourceIcon("Stasis", size: 30).padding(.bottom, 9).accessibilityHidden(true)
+            ForEach(Panel.rail, id: \.self) { place in
+                RailButton(title: place.title, icon: place.icon, chosen: root == place) { model.show(place) }
+            }
+            Spacer(minLength: 8)
+            Button { model.ask() } label: { ScoutFigure(size: 32, lively: false).frame(width: 40, height: 36) }
+                .buttonStyle(ScoutPress()).accessibilityLabel("Ask Scout").help("Ask Scout anything about this Mac (⌘K)")
+            if let snapshot {
+                Button { model.show(.overview) } label: { MemoryRing(snapshot: snapshot) }
+                    .buttonStyle(.plain).padding(.top, 4)
+            }
+        }
+        // Wide enough to hold the window's three buttons.
+        .padding(.bottom, 14).frame(width: 72)
+    }
+
+    /// Back, in the hidden title bar's strip. The process list also names its project there, to change it.
+    private var strip: some View {
+        HStack(spacing: 6) {
+            if let stop = model.behind {
+                let name = stop.panel == .processes ? stop.project?.name ?? stop.panel.title : stop.panel.title
+                StripButton(help: "Back to \(name)") { model.back() } label: {
+                    Image(systemName: "chevron.left").font(.system(size: 11, weight: .semibold))
+                    Text(name).lineLimit(1)
+                }
+                .keyboardShortcut("[")
+            }
+            if panel == .processes, projects.count > 1, let selected {
+                Text("/").foregroundStyle(.quaternary)
+                Menu {
+                    ForEach([true, false], id: \.self) { isProject in
+                        let groups = projects.filter { ($0.id.path != nil) == isProject }
+                        if !groups.isEmpty {
+                            Section(isProject ? "Projects" : "On this Mac") {
+                                ForEach(groups) { project in
+                                    Toggle(isOn: Binding(get: { project.id == selected.id }, set: { _ in selection = project.id })) {
+                                        Label(project.id.name, systemImage: symbol(project.id))
+                                        Text(memoryLabel(project.bytes))
+                                    }
+                                }
+                            }
+                        }
+                    }
+                } label: {
+                    Text(selected.id.name).lineLimit(1)
+                }
+                .menuStyle(.borderlessButton).fixedSize()
+                .help("Shows the processes of another project")
+                .accessibilityLabel("Project")
+            }
+            Spacer(minLength: 0)
+        }
+        // Back's arrow lines up with the titles below it.
+        .font(.callout).padding(.leading, 17).padding(.trailing, 16)
+    }
+
+    /// The screen in view.
+    @ViewBuilder private var screen: some View {
+        if panel == .home {
+            if let snapshot {
+                HomeView(snapshot: snapshot, updated: updated, open: { model.open($0) }, openProject: { model.open(.processes, project: $0) },
+                     ask: { model.ask($0) }, expanded: $model.homeExpanded, unfolded: $model.homeUnfolded, openApps: $model.homeApps,
+                         openShadows: $model.homeShadows)
+            } else {
+                ProgressView("Reading system usage…")
+            }
+        } else if panel == .overview {
+            if let snapshot {
+                OverviewView(snapshot: snapshot, updated: updated, memory: model.history, cpu: model.cpuHistory,
+                             swap: model.swapHistory, open: { model.open($0) }) { model.open(.processes, project: $0) }
+            } else {
+                ProgressView("Reading system usage…")
+            }
+        } else if panel == .timeline, let snapshot {
+            HistoryView(monitor: model.monitor, snapshot: snapshot)
+        } else if panel == .agents {
+            AgentView(sessions: snapshot?.sessions ?? [], updated: updated)
+        } else if panel == .freezer {
+            FreezerView(sessions: snapshot?.sessions ?? [], updated: updated)
+        } else if panel == .chrome {
+            TabMemoryView(browsers: projects.flatMap(\.processes).filter(\.isChrome),
+                          feed: model.tabFeed, updated: updated)
+        } else if let selected, selected.id == .apps {
+            ApplicationsView(roots: selected.processes, updated: updated, expanded: $model.expanded)
+        } else {
+            processDetail
+        }
     }
 
     private var processDetail: some View {
@@ -234,7 +236,7 @@ private struct MonitorWindow: View {
                                 ProcessRow(node: node, depth: 0, query: filter, expanded: $model.expanded)
                                 Divider()
                             }
-                        }
+                        }.remembersScroll()
                     }.id(selected.id)
                 }
             } else if snapshot == nil {
@@ -245,7 +247,7 @@ private struct MonitorWindow: View {
             }
             Divider()
             HStack {
-                Label("Right-click a process to end it", systemImage: "xmark.circle")
+                Label("Right-click a process to clear it", systemImage: "xmark.circle")
                 Spacer()
                 Text("Totals include children")
                 Spacer()
@@ -268,42 +270,96 @@ private struct MonitorWindow: View {
         case .other: "gearshape"
         }
     }
+}
 
-    private func color(_ group: ProcessKit.Group) -> Color {
-        guard let path = group.path else { return .secondary }
-        let palette: [Color] = [.purple, .teal, .orange, .blue, .pink]
-        return palette[path.utf8.reduce(0) { $0 + Int($1) } % palette.count]
+/// One place on the rail.
+private struct RailButton: View {
+    let title: String
+    let icon: String
+    let chosen: Bool
+    let action: () -> Void
+    @State private var hovered = false
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: icon).symbolVariant(chosen ? .fill : .none)
+                .font(.system(size: 16, weight: chosen ? .semibold : .regular))
+                .foregroundStyle(chosen ? AnyShapeStyle(.tint) : AnyShapeStyle(.secondary))
+                .frame(width: 40, height: 34)
+                .background(chosen ? Color.accentColor.opacity(0.16) : Color.primary.opacity(hovered ? 0.07 : 0),
+                            in: RoundedRectangle(cornerRadius: 9))
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain).onHover { hovered = $0 }
+        .help(title).accessibilityLabel(title).accessibilityAddTraits(chosen ? .isSelected : [])
     }
 }
 
-private struct MemoryPanel: View {
-    let snapshot: Snapshot
-    let history: [Double]
-
-    private var tint: Color { snapshot.pressure.tint }
+/// A quiet text button for the strip above a screen.
+private struct StripButton<Content: View>: View {
+    let help: String
+    let action: () -> Void
+    @ViewBuilder let label: Content
+    @State private var hovered = false
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 7) {
-            Text("Memory pressure").foregroundStyle(.secondary)
-            HStack {
-                Circle().fill(tint).frame(width: 9, height: 9)
-                Text(snapshot.pressure.title)
-            }
-            if let used = snapshot.used {
-                Chart(history.indices, id: \.self) { i in
-                    AreaMark(x: .value("Sample", i), y: .value("Used", history[i]))
-                        .foregroundStyle(LinearGradient(colors: [tint.opacity(0.35), .clear],
-                                                        startPoint: .top, endPoint: .bottom))
-                    LineMark(x: .value("Sample", i), y: .value("Used", history[i]))
-                        .foregroundStyle(tint).lineStyle(StrokeStyle(lineWidth: 1.5))
-                }
-                .chartYScale(domain: 0...Double(snapshot.total))
-                .chartXAxis(.hidden).chartYAxis(.hidden).frame(height: 45)
-                .help("Estimated system memory used over the last 60 samples")
-                Text("\(memoryLabel(used)) of \(memoryLabel(snapshot.total)) used")
-                    .foregroundStyle(.secondary)
-            }
-        }.font(.callout)
+        Button(action: action) {
+            HStack(spacing: 4) { label }
+                .foregroundStyle(hovered ? .primary : .secondary)
+                .padding(.horizontal, 7).frame(height: 22)
+                .background(Color.primary.opacity(hovered ? 0.07 : 0), in: RoundedRectangle(cornerRadius: 6))
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain).onHover { hovered = $0 }.help(help)
+    }
+}
+
+/// How much memory is in use, in the colour of the pressure macOS reports.
+private struct MemoryRing: View {
+    let snapshot: Snapshot
+
+    var body: some View {
+        let part = snapshot.used.map { min(1, Double($0) / Double(max(snapshot.total, 1))) } ?? 0
+        let used = snapshot.used.map { "\(memoryLabel($0)) of \(memoryLabel(snapshot.total)) used" } ?? "Memory use is unknown"
+        ZStack {
+            Circle().stroke(Color.primary.opacity(0.1), lineWidth: 3)
+            Circle().trim(from: 0, to: part).stroke(snapshot.pressure.tint, style: StrokeStyle(lineWidth: 3, lineCap: .round))
+                .rotationEffect(.degrees(-90))
+            Text(snapshot.usedPercent.map(String.init) ?? "–").font(.system(size: 10, weight: .semibold)).monospacedDigit()
+        }
+        .frame(width: 30, height: 30).padding(5).contentShape(Rectangle())
+        .help("Memory pressure \(snapshot.pressure.title.lowercased()), \(used). Opens System Overview.")
+        .accessibilityElement().accessibilityLabel("Memory pressure \(snapshot.pressure.title), \(used)")
+        .accessibilityHint("Opens System Overview")
+    }
+}
+
+extension Panel {
+    /// The places the rail lists, in order.
+    static let rail: [Panel] = [.home, .overview, .timeline, .agents, .freezer]
+
+    var title: String {
+        switch self {
+        case .home: "Home"
+        case .overview: "System Overview"
+        case .timeline: "Resource History"
+        case .processes: "Processes"
+        case .chrome: "Chrome Tabs"
+        case .agents: "Agent Sessions"
+        case .freezer: "Shadows"
+        }
+    }
+
+    var icon: String {
+        switch self {
+        case .home: "house"
+        case .overview: "chart.bar.xaxis"
+        case .timeline: "clock.arrow.circlepath"
+        case .processes: "cpu"
+        case .chrome: "globe"
+        case .agents: "terminal"
+        case .freezer: "moon.zzz"
+        }
     }
 }
 

@@ -48,20 +48,161 @@ package struct Frozen: Codable, Identifiable, Sendable, Equatable {
     package var resumed: Date?
     /// Where Claude Code looks for the conversation.
     package let transcript: String?
+    /// The project folder it ran in, which can sit above `directory`. Nil in records made before this was kept.
+    package let project: String?
+    /// The bundle of the app that opens it again: an app that was quit, or the browser a window was in.
+    package let app: String?
+    /// The pages of a browser window, in tab order. Nil for anything else.
+    package let pages: [Page]?
+    /// Which of `pages` was showing.
+    package let showing: Int?
+    /// The browser profile the window was in, by the name its extension gave it.
+    package let profile: String?
+    /// The browser's own ID for the window it rests in. It means something only while the browser `pid` is still running.
+    package var seat: Int?
+    /// The site icons of `pages`, as PNG, by the key a page names. Kept so the window can be drawn while it rests.
+    /// Nil for anything else, and in records made before icons were kept.
+    package var icons: [String: Data]?
+    /// Where the window sat on screen, so it is built again in the same place. Nil when the browser did not say.
+    package var place: Place?
+    /// The folder of the browser profile the window was in, such as "Profile 3", which is what the browser is told
+    /// to open a window there when that profile has none. Nil when it could not be found.
+    package var folder: String?
+    /// The tab groups of the window, which its pages name. Nil when it had none, and in records made before groups were kept.
+    package var groups: [TabGroup]?
 
+    /// A tab group of a browser window: the browser's ID for it when the window rested, which only ties its pages
+    /// to it, and what shows on its label.
+    package struct TabGroup: Codable, Sendable, Equatable {
+        package let id: Int
+        package let title: String
+        package let color: String
+        /// Folded, so that its tabs are hidden.
+        package let collapsed: Bool
+
+        package init(id: Int, title: String, color: String, collapsed: Bool = false) {
+            self.id = id
+            self.title = title
+            self.color = color
+            self.collapsed = collapsed
+        }
+    }
+
+    /// Where a browser window sits on screen, in the browser's own terms, and whether it fills it.
+    package struct Place: Codable, Sendable, Equatable {
+        package let left: Int
+        package let top: Int
+        package let width: Int
+        package let height: Int
+        /// "normal", "maximized" or "fullscreen".
+        package let state: String
+
+        package init(left: Int, top: Int, width: Int, height: Int, state: String = "normal") {
+            self.left = left
+            self.top = top
+            self.width = width
+            self.height = height
+            self.state = state
+        }
+    }
+
+    /// One tab of a browser window that rested.
+    package struct Page: Codable, Sendable, Equatable {
+        package let url: String
+        package let title: String
+        package let pinned: Bool
+        /// Names its site icon in the window's `icons`. Nil when Chrome had none to give.
+        package let icon: String?
+        /// The tab group it was in, by that group's ID in the window's `groups`. Nil outside a group.
+        package let group: Int?
+
+        package init(url: String, title: String, pinned: Bool = false, icon: String? = nil, group: Int? = nil) {
+            self.url = url
+            self.title = title
+            self.pinned = pinned
+            self.icon = icon
+            self.group = group
+        }
+
+        /// The site, for a line that should not show the whole address.
+        package var host: String { URLComponents(string: url)?.host ?? "" }
+    }
+
+    package enum Kind: Sendable { case session, command, app, window }
+
+    package var kind: Kind { pages != nil ? .window : app != nil ? .app : thread != nil ? .session : .command }
     package var process: ProcessID { ProcessID(pid, start) }
     package var line: String { "cd \(Shell.quote(directory)) && \(command)" }
 
+    /// What groups it on the shelf and on Home. For a session or command that is its project folder:
+    /// the one recorded when it rested, else the deepest of `projects` that holds its folder, else its own folder.
+    /// An app stands by itself, and so does each browser window.
+    package func home(among projects: [String]) -> String {
+        switch kind {
+        case .app: return app ?? title
+        case .window: return "window " + id.uuidString
+        case .session, .command: break
+        }
+        if let project { return project }
+        return projects.filter { directory == $0 || directory.hasPrefix($0 + "/") }.max { $0.count < $1.count } ?? directory
+    }
+
+    /// An app that was asked to quit. `process` is its main process, watched until it has gone.
+    package init(app: String, title: String, note: String = "", bytes: UInt64, process: ProcessID, at date: Date = .now) {
+        self.init(title: title, app: app, pages: nil, showing: nil, profile: nil, note: note, bytes: bytes, process: process, at: date)
+    }
+
+    /// A browser window that rests. `process` is the browser, which keeps running. The pages are the way back:
+    /// a window that closed is built again from them. One that rests where it is, unloaded, has a `seat`,
+    /// the browser's ID for it, and the pages are for when that window is lost.
+    package init(window title: String, app: String, pages: [Page], showing: Int?, profile: String, seat: Int? = nil,
+                 icons: [String: Data]? = nil, place: Place? = nil, folder: String? = nil, groups: [TabGroup]? = nil,
+                 note: String = "", bytes: UInt64, process: ProcessID, at date: Date = .now) {
+        self.init(title: title, app: app, pages: pages, showing: showing, profile: profile, note: note, bytes: bytes,
+                  process: process, at: date)
+        self.seat = seat
+        self.icons = icons
+        self.place = place
+        self.folder = folder
+        self.groups = groups
+    }
+
+    private init(title: String, app: String, pages: [Page]?, showing: Int?, profile: String?, note: String, bytes: UInt64,
+                 process: ProcessID, at date: Date) {
+        id = UUID()
+        self.title = title
+        self.app = app
+        self.pages = pages
+        self.showing = showing
+        self.profile = profile
+        self.note = note
+        self.bytes = bytes
+        directory = ""
+        command = ""
+        thread = nil
+        transcript = nil
+        project = nil
+        pid = process.pid
+        start = process.start
+        frozen = date
+    }
+
     package init(title: String, directory: String, command: String, note: String = "", bytes: UInt64,
-                 thread: UUID? = nil, transcript: String? = nil, process: ProcessID, at date: Date = .now) {
+                 thread: UUID? = nil, transcript: String? = nil, project: String? = nil, process: ProcessID,
+                 at date: Date = .now) {
         id = UUID()
         self.title = title
         self.directory = directory
+        self.project = project
         self.command = command
         self.note = note
         self.bytes = bytes
         self.thread = thread
         self.transcript = transcript
+        app = nil
+        pages = nil
+        showing = nil
+        profile = nil
         pid = process.pid
         start = process.start
         frozen = date
@@ -86,9 +227,9 @@ package enum Shell {
 }
 
 extension AgentSession {
-    /// Why this session cannot be frozen. Nil when it can.
+    /// Why this session cannot rest. Nil when it can.
     package var freezeBlock: String? {
-        guard let claude, id.thread != nil else { return "Cannot be resumed by Stasis" }
+        guard let claude, id.thread != nil else { return "Cannot be woken by Stasis" }
         if members.contains(where: { Reclaim.own.contains($0.id.pid) }) { return "Stasis was started from here" }
         if !claude.idle { return "Working" }
         return claude.saved ? nil : "No saved conversation"
@@ -112,7 +253,8 @@ extension AgentSession {
         let command = (["env", folder, "claude"] + kept.map(Shell.quote)
             + ["--resume", thread.uuidString.lowercased()]).joined(separator: " ")
         return Frozen(title: title, directory: claude.directory, command: command, bytes: bytes,
-                      thread: thread, transcript: claude.transcript, process: id.process)
+                      thread: thread, transcript: claude.transcript, project: project.isEmpty ? nil : project,
+                      process: id.process)
     }
 
     /// Launch options that still make sense for a resumed session.

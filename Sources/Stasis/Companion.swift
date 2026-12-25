@@ -4,10 +4,21 @@ import ProcessKit
 
 @MainActor
 final class CompanionController: NSObject, NSApplicationDelegate, NSPopoverDelegate {
-    let model = MonitorModel()
-    var showMonitor: (() -> Void)?
+    let model: MonitorModel
+    /// The launcher, the notch, the shelf and the Dock: the places besides the menu bar where Stasis shows up.
+    let surfaces: Surfaces
+    var showMonitor: (() -> Void)? {
+        get { surfaces.showMonitor }
+        set { surfaces.showMonitor = newValue }
+    }
     private var item: NSStatusItem?
     private let popover = NSPopover()
+
+    override init() {
+        model = MonitorModel()
+        surfaces = Surfaces(model: model)
+        super.init()
+    }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         let status = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
@@ -25,13 +36,20 @@ final class CompanionController: NSObject, NSApplicationDelegate, NSPopoverDeleg
         popover.animates = false
         model.onSample = { [weak self] snapshot in self?.updateItem(snapshot) }
         model.start()
+        surfaces.start()
     }
 
-    #if STASIS_TERMINAL
-    func applicationWillTerminate(_ notification: Notification) {
-        model.terminal.stop()
+    /// Shows or hides the strip that holds what is resting.
+    func toggleShelf() { surfaces.toggleShelf() }
+
+    /// A right-click on the Dock icon reaches what is resting without opening the window.
+    func applicationDockMenu(_ sender: NSApplication) -> NSMenu? { surfaces.dockMenu() }
+
+    /// A click on the Dock icon fans out what is resting, when the Dock stack is switched on. Then the click
+    /// does not open the window as well. Open Stasis is the top of the fan.
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        !surfaces.dockClicked()
     }
-    #endif
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
 
@@ -56,31 +74,38 @@ final class CompanionController: NSObject, NSApplicationDelegate, NSPopoverDeleg
     @objc func toggle() {
         if popover.isShown { popover.performClose(nil); return }
         guard let button = item?.button else { return }
-        let view = CompanionView(model: model) { [weak self] destination, project in
+        let view = CompanionView(model: model, surfaces: surfaces) { [weak self] in
+            self?.popover.performClose(nil)
+        } open: { [weak self] destination, project in
             guard let self else { return }
             popover.performClose(nil)
-            if let project { model.selection = project }
-            model.panel = destination
-            showMonitor?()
-            NSApp.activate()
+            surfaces.openStasis(destination, project: project)
         }
         popover.contentViewController = NSHostingController(rootView: view)
         popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
         popover.contentViewController?.view.window?.makeKey()
         model.setCompanionVisible(popover.isShown)
+        // What is quiet is listed here too, which needs the agent sessions read.
+        model.setWatching("popover", popover.isShown)
     }
 
     func popoverDidClose(_ notification: Notification) {
         model.setCompanionVisible(false)
+        model.setWatching("popover", false)
         popover.contentViewController = nil
     }
 }
 
 private struct CompanionView: View {
     let model: MonitorModel
+    let surfaces: Surfaces
+    let close: () -> Void
     let open: (Panel, ProcessKit.Group?) -> Void
 
+    @AppStorage("homeQuietMinutes") private var quietMinutes = 60
+
     var body: some View {
+        let reach = Reach(model, quietMinutes: quietMinutes)
         VStack(alignment: .leading, spacing: 12) {
             HStack {
                 resourceIcon("Stasis", size: 25)
@@ -93,6 +118,7 @@ private struct CompanionView: View {
             }
             if let snapshot = model.snapshot {
                 readings(snapshot)
+                resting(reach)
                 if !snapshot.topProjects.isEmpty {
                     Divider()
                     Text("Top projects by memory").font(.subheadline.weight(.medium)).foregroundStyle(.secondary)
@@ -118,13 +144,69 @@ private struct CompanionView: View {
             Divider()
             HStack {
                 Button("Open Stasis") { open(.overview, nil) }.buttonStyle(.borderedProminent)
-                Button("Scout") { open(.scout, nil) }
+                Button("Ask Scout") {
+                    close()
+                    surfaces.ask(nil)
+                }.help("Ask Scout anything about this Mac")
                 Button("History") { open(.timeline, nil) }
                 Spacer()
+                Button {
+                    close()
+                    surfaces.showSettings()
+                } label: { Image(systemName: "square.grid.2x2") }
+                    .help("Where Stasis shows up: launcher, notch, shelf and Dock").accessibilityLabel("Where Stasis Shows Up")
                 Button("Quit") { NSApp.terminate(nil) }.help("Quit Stasis and stop monitoring")
             }
         }
-        .padding(16).frame(width: 356).fixedSize(horizontal: false, vertical: true)
+        // Wide enough for the five buttons along the bottom.
+        .padding(16).frame(width: 404).fixedSize(horizontal: false, vertical: true)
+        .environment(model.freezer)
+    }
+
+    /// What is resting, each one click from waking, and a line for what has gone quiet.
+    @ViewBuilder private func resting(_ reach: Reach) -> some View {
+        let freezer = model.freezer
+        if !reach.resting.isEmpty {
+            Divider()
+            HStack {
+                Text("Resting").font(.subheadline.weight(.medium)).foregroundStyle(.secondary)
+                Spacer()
+                Text("\(memoryLabel(reach.restingBytes)) kept free").font(.caption).foregroundStyle(.secondary).monospacedDigit()
+            }
+            ForEach(reach.resting.prefix(5)) { item in
+                HStack(spacing: 8) {
+                    ReachIcon(item: item, feed: model.tabFeed, size: 22)
+                    VStack(alignment: .leading, spacing: 0) {
+                        Text(item.name).lineLimit(1).truncationMode(.middle)
+                        Text(item.detail).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                    }
+                    Spacer(minLength: 6)
+                    if case .resting(let group) = item.what {
+                        if group.items.contains(where: { freezer.stopping[$0.id] != nil }) {
+                            Text("Settling…").font(.caption).foregroundStyle(.secondary)
+                        } else if group.items.contains(where: { freezer.opening.contains($0.id) }) {
+                            ProgressView().controlSize(.small)
+                        } else {
+                            Button(group.items.count > 1 ? "Wake All" : "Wake") { surfaces.wake(item) }.controlSize(.small)
+                                .help(group.items.count > 1 ? "Wakes the \(group.items.count) things resting here" : group.items[0].wakeHelp(.chosen))
+                        }
+                    }
+                }.help(item.name + ": " + item.detail)
+            }
+            if reach.resting.count > 5 {
+                Button("\(reach.resting.count - 5) More in Shadows") { open(.freezer, nil) }.buttonStyle(.link).font(.callout)
+            }
+        }
+        if !reach.quiet.isEmpty {
+            Divider()
+            HStack {
+                Image(systemName: "moon.fill").foregroundStyle(.indigo)
+                Text(reach.quiet.count == 1 ? "1 thing has gone quiet" : "\(reach.quiet.count) things have gone quiet")
+                Spacer()
+                Button("Rest \(memoryLabel(reach.quietBytes))…") { open(.home, nil) }.controlSize(.small)
+                    .help("Opens Home, where each one is listed with what resting it keeps and loses")
+            }
+        }
     }
 
     private func readings(_ snapshot: Snapshot) -> some View {

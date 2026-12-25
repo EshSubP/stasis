@@ -27,13 +27,6 @@ package enum ScoutAgent: String, CaseIterable, Sendable {
         }
     }
 
-    /// `claudeFolder` is the Claude Code data folder holding the login, when that is not ~/.claude.
-    package func explain(_ report: ScoutReport, focus: ScoutFocus, claudeFolder: String? = nil) async throws -> String {
-        guard let executable else { throw ScoutError.unavailable }
-        let extra = self == .claude ? claudeFolder.map { ["CLAUDE_CONFIG_DIR": $0] } ?? [:] : [:]
-        return try await Self.run(executable, arguments, input: report.prompt(focus), environment: extra)
-    }
-
     static func run(_ executable: URL, _ arguments: [String], input: String, timeout: Duration = .seconds(60),
                     environment: [String: String] = [:]) async throws -> String {
         let (status, data) = try await launch(executable, arguments, input: input, timeout: timeout,

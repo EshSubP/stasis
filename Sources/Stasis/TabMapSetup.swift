@@ -6,6 +6,8 @@ import Foundation
 enum TabMapSetup {
     static let host = "local.stasis.tabmap"
     static let origin = "chrome-extension://foefnhcfdhfkbgkdnocnealokcakajmp/"
+    /// The extension's ID, as Chrome's own files name it.
+    static let ident = "foefnhcfdhfkbgkdnocnealokcakajmp"
 
     private static let root = URL.applicationSupportDirectory.appending(path: "Stasis/TabMap")
     private static let helper = root.appending(path: "StasisTabMap")
@@ -31,8 +33,16 @@ enum TabMapSetup {
         return (built, source)
     }
 
+    /// The version of the extension in the folder Chrome loads it from.
+    static var build: String? {
+        guard let data = try? Data(contentsOf: folder.appending(path: "manifest.json")),
+              let manifest = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return nil }
+        return manifest["version"] as? String
+    }
+
     /// After Set Up, keeps the Library copies in step with this build. Chrome picks up a
-    /// new helper on its next connection. A changed extension still needs Reload in Chrome.
+    /// new helper on its next connection, and each profile's extension is told the folder's build,
+    /// so it loads itself again when that changed.
     static func refresh() {
         let files = FileManager.default
         guard installed, let bundled, let names = try? files.contentsOfDirectory(atPath: bundled.source.path) else { return }

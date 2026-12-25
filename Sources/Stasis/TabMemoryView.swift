@@ -15,6 +15,8 @@ struct TabMemoryView: View {
     @State private var selected: ProcessID?
     @State private var ready = TabMapSetup.installed
     @State private var setupError: String?
+    /// Lists tabs under the window they sit in, so a whole window can be unloaded at once.
+    @AppStorage("chromeTabsByWindow") private var byWindow = false
     @FocusState private var searching: Bool
 
     private var browser: ProcessNode? { browsers.first { $0.id == selected } ?? browsers.first }
@@ -44,6 +46,13 @@ struct TabMemoryView: View {
                         ForEach(browsers) { Text("PID \(String($0.id.pid))").tag(Optional($0.id)) }
                     }.labelsHidden().fixedSize()
                 }
+                if memory?.connected == true {
+                    Picker("Group", selection: $byWindow) {
+                        Text("By Memory").tag(false)
+                        Text("By Window").tag(true)
+                    }.pickerStyle(.segmented).labelsHidden().fixedSize()
+                        .help("By Window lists each window with its tabs, and can unload a whole window")
+                }
                 HStack {
                     Image(systemName: "magnifyingglass")
                     TextField(memory?.connected == true ? "Filter tabs" : "Filter by PID", text: $query).textFieldStyle(.plain).focused($searching)
@@ -59,8 +68,8 @@ struct TabMemoryView: View {
                 if !memory.connected {
                     setup.padding(.bottom, 14)
                 } else if memory.outdated {
-                    notice("Reload Stasis Tab Map to show and unload tabs from here",
-                           "Open chrome://extensions in each Chrome profile and click the reload arrow on Stasis Tab Map.") {
+                    notice("Stasis Tab Map needs one more reload",
+                           "Quit and reopen Chrome, or click the reload arrow on Stasis Tab Map at chrome://extensions in each profile. After this it keeps itself up to date.") {
                         EmptyView()
                     }.padding(.bottom, 14)
                 }
@@ -72,7 +81,7 @@ struct TabMemoryView: View {
                 }.font(.subheadline).foregroundStyle(.secondary).padding(.bottom, 9)
                 Divider()
                 ScrollView {
-                    LazyVStack(spacing: 0) { list(memory, browser: browser) }
+                    LazyVStack(spacing: 0) { list(memory, browser: browser) }.remembersScroll()
                 }
             } else {
                 ContentUnavailableView("Chrome isn’t running", systemImage: "globe",
@@ -145,6 +154,8 @@ struct TabMemoryView: View {
         var unload = Set<Int>()
         var busy = false
         var help = ""
+        /// The row stands for a window, not one tab.
+        var window = false
     }
 
     private let actionWidth: CGFloat = 96
@@ -173,6 +184,33 @@ struct TabMemoryView: View {
         return result
     }
 
+    /// A window's buttons: bring it forward, or unload every background tab in it.
+    private func actions(_ window: TabMemory.Window, in memory: TabMemory, browser: ProcessNode) -> Actions? {
+        guard !memory.showable.isEmpty else { return nil }
+        var result = Actions(browser: browser, window: true)
+        result.show = window.tabs.first { $0.active && memory.showable.contains($0.id) }?.id
+        let loaded = window.tabs.filter { memory.unloadable.contains($0.id) }
+        guard !loaded.isEmpty else { return result }
+        result.unload = Set(loaded.filter { !$0.active }.map(\.id))
+        if result.unload.isEmpty {
+            result.help = "Only the tab showing in this window is loaded. Chrome only unloads background tabs."
+            return result
+        }
+        result.help = (result.unload.count == 1 ? "Chrome frees the 1 background tab in this window and keeps it there. It loads"
+                       : "Chrome frees the \(result.unload.count) background tabs in this window and keeps them there. They load")
+            + " again when opened. Text typed into the pages is lost. The tab showing stays loaded."
+        result.busy = !feed.unloading(browser: browser.id.pid).isDisjoint(with: result.unload)
+        return result
+    }
+
+    private func detail(_ window: TabMemory.Window) -> String {
+        var parts = [window.tabs.count == 1 ? "1 tab" : "\(window.tabs.count) tabs"]
+        let asleep = window.tabs.filter(\.discarded).count
+        if asleep == window.tabs.count { parts.append("all unloaded") } else if asleep > 0 { parts.append("\(asleep) unloaded") }
+        if let showing = window.tabs.first(where: \.active) { parts.append("showing " + showing.name) }
+        return parts.joined(separator: " · ")
+    }
+
     /// The icon shared by every page on a row, if there is exactly one.
     private func site(_ row: TabMemory.Row) -> String? {
         let keys = Set((row.pages.isEmpty ? row.uses : row.pages).map { $0.tab.icon ?? "" })
@@ -184,32 +222,37 @@ struct TabMemoryView: View {
         let loose = memory.unnamed.filter { filter.isEmpty || filter == String($0.id.pid) }
         let kept = feed.kept(browser: browser.id.pid)
         let spaced = !memory.showable.isEmpty
-        ForEach(groups) { group in
-            let row = group.row
-            let key = "row \(row.id.pid)"
-            let lists = row.pages.count != 1 && row.uses.count > 1
-            let expands = lists || !group.frames.isEmpty
-            // With frame renderers attached, the row shows the tab's whole footprint.
-            line(icon: icon(row), site: site(row), title: row.title, detail: detail(group, kept: kept),
-                 cpu: group.cpu, bytes: group.bytes, toggle: expands ? key : nil, help: "Renderer PID \(row.id.pid)",
-                 actions: actions(row.uses, in: memory, browser: browser))
-            if expands && open.contains(key) {
-                if lists {
-                    ForEach(row.uses) { use in
-                        line(icon: "globe", site: use.tab.icon, title: use.tab.name, detail: place(use, kept: kept), depth: 1,
-                             actions: actions([use], in: memory, browser: browser), spaced: spaced)
-                    }
-                }
-                if !group.frames.isEmpty {
-                    line(icon: "macwindow", title: row.pages.count == 1 ? "Page" : "Pages", detail: nil, node: row.node,
-                         depth: 1, spaced: spaced)
-                    ForEach(group.frames) { frame in
-                        line(icon: "rectangle.split.3x1", title: frame.title, detail: row.pages.count == 1 ? nil : frame.detail,
-                             node: frame.node, depth: 1, spaced: spaced)
-                    }
+        if byWindow && filter.isEmpty && memory.connected {
+            // A row per window. Its tabs show only once it is opened, so the list stays a list of windows.
+            // Every process still appears once: under its window, or below when its tabs span several.
+            ForEach(memory.windows) { window in
+                // In tab strip order, which holds still. By Memory is the ranked view.
+                let mine = groups.filter { $0.window == window.id }
+                    .sorted { $0.position == $1.position ? $0.id.pid < $1.id.pid : $0.position < $1.position }
+                let load = mine.compactMap(\.cpu)
+                let key = "window \(window.id)"
+                line(icon: "macwindow", title: "Window \(window.id)", detail: detail(window),
+                     cpu: load.isEmpty ? nil : load.reduce(0, +), bytes: mine.isEmpty ? nil : mine.reduce(0) { $0 + $1.bytes },
+                     toggle: mine.isEmpty ? nil : key, actions: actions(window, in: memory, browser: browser), spaced: spaced)
+                Divider()
+                if open.contains(key) {
+                    ForEach(mine) { tabRows($0, in: memory, browser: browser, kept: kept, spaced: spaced, base: 1) }
                 }
             }
-            Divider()
+            let spread = groups.filter { $0.window == nil }
+            if !spread.isEmpty {
+                let load = spread.compactMap(\.cpu)
+                line(icon: "square.on.square", title: "In several windows · \(spread.count)",
+                     detail: "Processes that serve tabs in more than one window",
+                     cpu: load.isEmpty ? nil : load.reduce(0, +), bytes: spread.reduce(0) { $0 + $1.bytes },
+                     toggle: "several windows", spaced: spaced)
+                Divider()
+                if open.contains("several windows") {
+                    ForEach(spread) { tabRows($0, in: memory, browser: browser, kept: kept, spaced: spaced, base: 1) }
+                }
+            }
+        } else {
+            ForEach(groups) { tabRows($0, in: memory, browser: browser, kept: kept, spaced: spaced, base: 0) }
         }
         if !memory.connected {
             ForEach(loose) { node in
@@ -251,6 +294,36 @@ struct TabMemoryView: View {
                 Divider()
             }
         }
+    }
+
+    /// One tab process with what opens under it. `base` indents it under a window.
+    @ViewBuilder private func tabRows(_ group: TabMemory.Group, in memory: TabMemory, browser: ProcessNode, kept: Set<Int>,
+                                      spaced: Bool, base: Int) -> some View {
+        let row = group.row
+        let key = "row \(row.id.pid)"
+        let lists = row.pages.count != 1 && row.uses.count > 1
+        let expands = lists || !group.frames.isEmpty
+        // With frame renderers attached, the row shows the tab's whole footprint.
+        line(icon: icon(row), site: site(row), title: row.title, detail: detail(group, kept: kept),
+             cpu: group.cpu, bytes: group.bytes, depth: base, toggle: expands ? key : nil, help: "Renderer PID \(row.id.pid)",
+             actions: actions(row.uses, in: memory, browser: browser), spaced: spaced)
+        if expands && open.contains(key) {
+            if lists {
+                ForEach(row.uses) { use in
+                    line(icon: "globe", site: use.tab.icon, title: use.tab.name, detail: place(use, kept: kept), depth: base + 1,
+                         actions: actions([use], in: memory, browser: browser), spaced: spaced)
+                }
+            }
+            if !group.frames.isEmpty {
+                line(icon: "macwindow", title: row.pages.count == 1 ? "Page" : "Pages", detail: nil, node: row.node,
+                     depth: base + 1, spaced: spaced)
+                ForEach(group.frames) { frame in
+                    line(icon: "rectangle.split.3x1", title: frame.title, detail: row.pages.count == 1 ? nil : frame.detail,
+                         node: frame.node, depth: base + 1, spaced: spaced)
+                }
+            }
+        }
+        Divider()
     }
 
     @ViewBuilder private func bucket(_ title: String, _ icon: String, _ nodes: [ProcessNode], spaced: Bool,
@@ -348,7 +421,8 @@ struct TabMemoryView: View {
                             Image(systemName: "arrow.up.forward.app").frame(width: 20, height: 22).contentShape(Rectangle())
                         }
                         .buttonStyle(.plain).foregroundStyle(.secondary)
-                        .help(actions.reloads ? "Show this tab in Chrome. Its page loads again." : "Show this tab in Chrome")
+                        .help(actions.window ? "Bring this window forward in Chrome"
+                              : actions.reloads ? "Show this tab in Chrome. Its page loads again." : "Show this tab in Chrome")
                         .accessibilityLabel("Show \(title) in Chrome")
                     }
                     if actions.busy {
