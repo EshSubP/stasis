@@ -60,8 +60,9 @@ struct OverviewView: View {
                                    @ViewBuilder graph: () -> Graph) -> some View {
         VStack(alignment: .leading, spacing: 4) {
             Text(label).font(.callout).foregroundStyle(.secondary)
+            // No rolling digits: each one keeps the window drawing frames for about a second, and these change
+            // on almost every 2 s sample. That cost about 10x the main-thread time of the rest of the screen.
             Text(value).font(.title2.weight(.semibold)).foregroundStyle(color).monospacedDigit()
-                .contentTransition(.numericText()).animation(.default, value: value)
             Text(detail).font(.caption).foregroundStyle(.secondary)
             graph().frame(height: 30).padding(.top, 6).accessibilityHidden(true)
         }
@@ -128,8 +129,8 @@ struct OverviewView: View {
                                 Circle().fill(part.style).frame(width: 8, height: 8)
                                 Text(part.name).font(.callout).foregroundStyle(.secondary)
                             }
+                            // Changes at once, as the tiles above do.
                             Text(memoryLabel(part.bytes)).font(.title3.weight(.semibold)).monospacedDigit()
-                                .contentTransition(.numericText()).animation(.default, value: part.bytes)
                             Text(part.note).font(.caption).foregroundStyle(.secondary)
                         }
                         .lineLimit(1).minimumScaleFactor(0.8)
