@@ -138,8 +138,8 @@ enum AgentProbe {
             guard file.pathExtension == "json", let pid = Int32(file.deletingPathExtension().lastPathComponent) else { continue }
             var info = STProcess()
             // A file can outlive its process, and the number can belong to something else by now.
-            guard st_read_process(pid, &info), let live = claude(pid, start: info.start_seconds, home: home, folder: folder),
-                  live.sessionId == id else { continue }
+            guard st_read_process(pid, &info), let live = registration(pid, home: home, folder: folder),
+                  live.sessionId == id, started(live, at: info.start_seconds) else { continue }
             found = SessionTrace(title: live.name, directory: live.cwd, pid: pid)
         }
         let name = id.uuidString.lowercased() + ".jsonl"
@@ -204,17 +204,34 @@ enum AgentProbe {
         var statusUpdatedAt: Double?
     }
 
-    static func claude(_ pid: Int32, start: UInt64, home: String, folder: String? = nil) -> ClaudeMetadata? {
-        let url = URL(fileURLWithPath: folder ?? home + "/.claude").appendingPathComponent("sessions/\(pid).json")
-        guard let data = try? Data(contentsOf: url), data.count < 65536,
-              let meta = try? JSONDecoder().decode(ClaudeMetadata.self, from: data), meta.pid == pid else { return nil }
+    /// The clock Claude Code writes procStart in. Made once: building a formatter cost more than reading and
+    /// decoding the file it checks. DateFormatter is thread-safe on macOS, and this one is never changed.
+    nonisolated(unsafe) private static let processStart: DateFormatter = {
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "en_US_POSIX")
         formatter.timeZone = TimeZone(secondsFromGMT: 0)
         formatter.dateFormat = "EEE MMM d HH:mm:ss yyyy"
-        guard let date = formatter.date(from: meta.procStart),
-              abs(date.timeIntervalSince1970 - Double(start)) < 2 else { return nil }
+        return formatter
+    }()
+
+    static func claude(_ pid: Int32, start: UInt64, home: String, folder: String? = nil) -> ClaudeMetadata? {
+        guard let meta = registration(pid, home: home, folder: folder), started(meta, at: start) else { return nil }
         return meta
+    }
+
+    /// The file a running Claude Code keeps about itself, decoded again only when it changes on disk.
+    static func registration(_ pid: Int32, home: String, folder: String? = nil) -> ClaudeMetadata? {
+        let path = (folder ?? home + "/.claude") + "/sessions/\(pid).json"
+        return Registrations.shared.read(path) { data in
+            guard let meta = try? JSONDecoder().decode(ClaudeMetadata.self, from: data), meta.pid == pid else { return nil }
+            return meta
+        }
+    }
+
+    /// True when the file was written by the process that started at `start`, not an earlier one with its PID.
+    private static func started(_ meta: ClaudeMetadata, at start: UInt64) -> Bool {
+        guard let date = processStart.date(from: meta.procStart) else { return false }
+        return abs(date.timeIntervalSince1970 - Double(start)) < 2
     }
 
     static func threads(_ pid: Int32, home: String) -> [UUID: String] {
@@ -247,5 +264,43 @@ enum AgentProbe {
                   sqlite3_step(statement) == SQLITE_ROW, let cwd = sqlite3_column_text(statement, 0) else { return nil }
             return String(cString: cwd)
         }
+    }
+}
+
+/// Session files Claude Code rewrites when a session changes, decoded again only when the size or
+/// modification time differs from the last read.
+final class Registrations: @unchecked Sendable {
+    static let shared = Registrations()
+    struct Stamp: Equatable {
+        let size: off_t
+        let seconds: Int
+        let nanoseconds: Int
+    }
+    private var memo: [String: (stamp: Stamp, meta: AgentProbe.ClaudeMetadata?)] = [:]
+    private let lock = NSLock()
+
+    func read(_ path: String, decode: (Data) -> AgentProbe.ClaudeMetadata?) -> AgentProbe.ClaudeMetadata? {
+        var info = stat()
+        guard stat(path, &info) == 0, info.st_size < 65536 else {
+            lock.lock()
+            memo[path] = nil
+            lock.unlock()
+            return nil
+        }
+        let stamp = Stamp(size: info.st_size, seconds: info.st_mtimespec.tv_sec, nanoseconds: info.st_mtimespec.tv_nsec)
+        lock.lock()
+        if let seen = memo[path], seen.stamp == stamp {
+            lock.unlock()
+            return seen.meta
+        }
+        lock.unlock()
+        guard let data = FileManager.default.contents(atPath: path), data.count < 65536 else { return nil }
+        let meta = decode(data)
+        lock.lock()
+        defer { lock.unlock() }
+        // Files of sessions that ended stay behind. Start over rather than keep thousands.
+        if memo.count >= 4096 { memo.removeAll(keepingCapacity: true) }
+        memo[path] = (stamp, meta)
+        return meta
     }
 }
